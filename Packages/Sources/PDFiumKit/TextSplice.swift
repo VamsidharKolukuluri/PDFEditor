@@ -64,7 +64,7 @@ extension PDFiumDocument {
         guard let page = FPDF_LoadPage(rawHandle, Int32(pageIndex)) else { throw PDFiumError.pageLoadFailed }
         defer { FPDF_ClosePage(page) }
         guard objectsMatchPDFium(walker.objects, page: page) else { return nil }
-        guard objectIndex < walker.objects.count, let showing = walker.objects[objectIndex].text,
+        guard objectIndex >= 0, objectIndex < walker.objects.count, let showing = walker.objects[objectIndex].text,
               let target = FPDFPage_GetObject(page, Int32(objectIndex)), let font = FPDFTextObj_GetFont(target) else {
             return nil
         }
@@ -175,6 +175,9 @@ extension PDFiumDocument {
 
         // Verify with a fresh parse: the edited object reads as the new text and
         // no other glyph on the page moved or changed.
+        #if DEBUG
+        Self.lastRefusedAttempt = updated
+        #endif
         guard try verify(updated: updated, pageIndex: pageIndex, objectIndex: objectIndex, newText: newText,
                          originalPage: page) else { return nil }
         return SpliceOutcome(data: updated, coverageSatisfied: true, usedEmbedding: useEmbedding, fonts: fontRecords)
@@ -314,20 +317,22 @@ extension PDFiumDocument {
     /// glyph's own advance.
     func actualAdvance(of object: FPDF_PAGEOBJECT, page: FPDF_PAGE, showing: TextShowing, codeWidth: Int) -> Double? {
         guard let font = FPDFTextObj_GetFont(object), let textPage = FPDFText_LoadPage(page) else { return nil }
-        var xs: [Double] = []
-        var last: UInt32 = 0
+        // Characters come out in reading order, which for a right-to-left script
+        // runs the opposite way to the page. Measure the extent instead: from
+        // the leftmost origin to the rightmost, plus that glyph's own advance.
+        var glyphs: [(x: Double, unicode: UInt32)] = []
         for i in 0..<Int(FPDFText_CountChars(textPage)) {
             let i32 = Int32(i)
             guard FPDFText_IsGenerated(textPage, i32) == 0, FPDFText_GetTextObject(textPage, i32) == object else { continue }
             var x: Double = 0, y: Double = 0
             FPDFText_GetCharOrigin(textPage, i32, &x, &y)
-            xs.append(x)
-            last = FPDFText_GetUnicode(textPage, i32)
+            glyphs.append((x, FPDFText_GetUnicode(textPage, i32)))
         }
         FPDFText_ClosePage(textPage)
-        guard let first = xs.first, let lastX = xs.last, let scalar = UnicodeScalar(last) else { return nil }
+        guard let leftmost = glyphs.min(by: { $0.x < $1.x }), let rightmost = glyphs.max(by: { $0.x < $1.x }),
+              let scalar = UnicodeScalar(rightmost.unicode) else { return nil }
         guard let lastAdvance = measureAdvance(String(Character(scalar)), font: font, page: page, showing: showing, codeWidth: codeWidth) else { return nil }
-        return (lastX - first) / showing.matrix.xScale + lastAdvance
+        return (rightmost.x - leftmost.x) / showing.matrix.xScale + lastAdvance
     }
 
     /// Opens the updated bytes and checks the result object by object.
@@ -337,8 +342,15 @@ extension PDFiumDocument {
         guard let page = FPDF_LoadPage(reloaded.rawHandle, Int32(pageIndex)) else { return false }
         defer { FPDF_ClosePage(page) }
         guard FPDFPage_CountObjects(page) == FPDFPage_CountObjects(originalPage),
-              let edited = FPDFPage_GetObject(page, Int32(objectIndex)) else { return false }
-        guard Self.textMatches(extracted: reloaded.roundTripText(page: page, object: edited), expected: newText) else { return false }
+              let edited = FPDFPage_GetObject(page, Int32(objectIndex)) else {
+            Self.lastSpliceDecline = "verify: the page no longer has the same objects"
+            return false
+        }
+        let extracted = reloaded.roundTripText(page: page, object: edited)
+        guard Self.textMatches(extracted: extracted, expected: newText) else {
+            Self.lastSpliceDecline = "verify: reads back as “\(extracted)”, not “\(newText)”"
+            return false
+        }
 
         func glyphs(_ p: FPDF_PAGE, skipping index: Int) -> [(UInt32, Double, Double)] {
             guard let skip = FPDFPage_GetObject(p, Int32(index)), let textPage = FPDFText_LoadPage(p) else { return [] }
@@ -355,8 +367,12 @@ extension PDFiumDocument {
         }
         let before = glyphs(originalPage, skipping: objectIndex)
         let after = glyphs(page, skipping: objectIndex)
-        guard before.count == after.count else { return false }
+        guard before.count == after.count else {
+            Self.lastSpliceDecline = "verify: \(before.count) glyphs elsewhere on the page became \(after.count)"
+            return false
+        }
         for (b, a) in zip(before, after) where b.0 != a.0 || abs(b.1 - a.1) > 0.02 || abs(b.2 - a.2) > 0.02 {
+            Self.lastSpliceDecline = "verify: glyph U+\(String(b.0, radix: 16)) at \(b.1),\(b.2) → U+\(String(a.0, radix: 16)) at \(a.1),\(a.2)"
             return false
         }
         return true

@@ -168,3 +168,27 @@ them against the originals by eye.
 | 300-page file (performance budgets) | — |
 | Tagged PDF (marked content survives an edit) | — |
 | Two fonts sharing one BaseFont name (PDFium regenerates against the right one) | — |
+
+## Scripts that shape and reorder
+
+Automated, in `ShapedEditTests` and `RealShapedDocumentTests`. The documents are
+Apple's own macOS licence in four scripts, which are real typeset files with
+lines split across many text objects and fonts subset to the glyphs they used.
+
+| Check | Result |
+| --- | --- |
+| Shaped text written as glyph ids reads back as the text typed in | Arabic, Hebrew, Devanagari, Thai |
+| A whole line rewritten in a page macOS itself drew | 4/4 scripts |
+| Every shaped line on page 1 of the real licence, rewritten in turn | Arabic 24/30, Hebrew 25/30, Devanagari 30/30, Thai 2/2 |
+| Refused lines leave the document untouched, with a reason | yes |
+| Edited file is still the original bytes plus an update | yes |
+| Rendering inspected, not just extraction | joined forms, conjuncts, reordered short-i all correct |
+
+Worth knowing by hand:
+
+- Type a word into an Arabic or Hebrew line and check the letters still join
+  either side of it, and that the line grows leftward from its right edge.
+- Type into a Devanagari line with a short-i and copy the result out of Preview:
+  it should come back in the order it was typed, not the order it is drawn.
+- A line that is refused should say so and change nothing.
+- A reshaped line that outgrows its column should warn about the overlap.

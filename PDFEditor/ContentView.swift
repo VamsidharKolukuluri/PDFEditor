@@ -369,6 +369,8 @@ struct DocumentView: View {
                 show(EditNotice(message: reason + " " + String(localized: "Pick another family."), offersUndo: false))
             case .coverageUnavailable:
                 show(EditNotice(message: String(localized: "No available font can draw those characters. Download one from the font badge, or use other characters."), offersUndo: false))
+            case .refused(let reason):
+                show(EditNotice(message: reason, offersUndo: false))
             case .failed:
                 show(EditNotice(message: String(localized: "The edit couldn’t be applied. The document wasn’t changed."), offersUndo: false))
             }

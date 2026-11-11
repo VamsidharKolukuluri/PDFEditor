@@ -54,6 +54,97 @@ public struct EmbeddedFontRecord: Sendable, Equatable {
     }
 }
 
+/// Glyphs a shaping engine produced for a piece of text, with where they sit.
+/// Scripts such as Arabic, Hebrew, Devanagari and Thai don't draw one glyph per
+/// character — letters join and change form, vowel signs move across the
+/// consonant they follow, runs read right to left — so text in them can only be
+/// written as positioned glyphs. The characters each glyph stands for travel
+/// alongside, so the text still extracts and copies as it was typed.
+public struct ShapedGlyph: Sendable, Equatable {
+    public var glyph: UInt16
+    /// Offset along the line from its start, in 1/1000 em.
+    public var x: Double
+    /// Advance to the next glyph, in 1/1000 em.
+    public var advance: Double
+    /// Unicode scalars this glyph stands for, in logical order; empty when an
+    /// earlier glyph already accounts for them.
+    public var characters: [UInt32]
+
+    public init(glyph: UInt16, x: Double, advance: Double, characters: [UInt32]) {
+        self.glyph = glyph; self.x = x; self.advance = advance; self.characters = characters
+    }
+}
+
+/// A shaped run together with the font subset that can draw it.
+public struct ShapedRun: Sendable, Equatable {
+    public var package: EmbeddedFontPackage
+    /// Glyphs in visual order, left to right.
+    public var glyphs: [ShapedGlyph]
+    /// Total advance in 1/1000 em.
+    public var width: Double
+    /// Whether shaping changed the order or the count of what was typed.
+    public var reordered: Bool
+    /// Whether the run reads right to left.
+    public var rightToLeft: Bool
+
+    /// Where the pen ends after drawing the run, in 1/1000 em. This is the
+    /// width that matters to a PDF: glyphs advance by the rounded widths in the
+    /// font dictionary, not by the fractional ones the shaper measured, so
+    /// anything positioned after the run has to be placed from this number.
+    public var penAdvance: Double {
+        guard let last = glyphs.last else { return 0 }
+        return last.x + Double(package.widths[last.glyph] ?? 1000)
+    }
+
+    public init(package: EmbeddedFontPackage, glyphs: [ShapedGlyph], width: Double,
+                reordered: Bool, rightToLeft: Bool) {
+        self.package = package; self.glyphs = glyphs; self.width = width
+        self.reordered = reordered; self.rightToLeft = rightToLeft
+    }
+}
+
+/// A font program lifted out of a PDF, with what the splicer needs to know to
+/// write codes for it.
+public struct ExtractedFont: Sendable {
+    public enum Codes: Sendable, Equatable {
+        /// Two-byte codes that are glyph ids: anything shaped can be written.
+        case identityGlyphIDs
+        /// One byte per code through the font's own encoding.
+        case simpleEncoding
+        /// A CMap we don't model.
+        case unsupported
+    }
+    public var program: Data
+    public var codes: Codes
+    public var baseFont: String
+    public init(program: Data, codes: Codes, baseFont: String) {
+        self.program = program; self.codes = codes; self.baseFont = baseFont
+    }
+}
+
+extension PDFFile {
+    /// The embedded font program behind a font resource, if it has one.
+    public func extractedFont(_ fontObject: PDFObject) -> ExtractedFont? {
+        guard let dict = resolve(fontObject).dictValue else { return nil }
+        let baseFont = resolve(dict["BaseFont"] ?? .null).nameValue ?? ""
+        var codes: ExtractedFont.Codes = .simpleEncoding
+        var descriptorHolder = dict
+        if resolve(dict["Subtype"] ?? .null).nameValue == "Type0" {
+            codes = resolve(dict["Encoding"] ?? .null).nameValue == "Identity-H" ? .identityGlyphIDs : .unsupported
+            guard let descendant = resolve(dict["DescendantFonts"] ?? .null).arrayValue?.first,
+                  let d = resolve(descendant).dictValue else { return nil }
+            descriptorHolder = d
+        }
+        guard let descriptor = resolve(descriptorHolder["FontDescriptor"] ?? .null).dictValue else { return nil }
+        for key in ["FontFile2", "FontFile3", "FontFile"] {
+            guard let stream = descriptor[key], case .stream = resolve(stream), let data = try? decoded(resolve(stream)),
+                  !data.isEmpty else { continue }
+            return ExtractedFont(program: data, codes: codes, baseFont: baseFont)
+        }
+        return nil
+    }
+}
+
 /// Writes font objects into an incremental update.
 public enum PDFFontWriter {
     /// Adds a Type0 font (with CIDFont, descriptor, font file and ToUnicode) and

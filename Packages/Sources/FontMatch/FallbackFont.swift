@@ -30,6 +30,32 @@ public enum FallbackFontProvider {
         return nil
     }
 
+    /// A face that can shape and draw `text`. The document's own font is tried
+    /// first, so an edit keeps the page's typeface wherever possible; when it
+    /// can't cover the script, CoreText is asked which installed face can, the
+    /// same question it answers when laying the text out on screen.
+    public static func embeddable(covering text: String, preferring originalFontName: String?) -> EmbeddableFont? {
+        if let originalFontName, let face = embeddable(forFontName: originalFontName),
+           EmbeddedFontBuilder.shapedRun(for: face, text: text) != nil {
+            return face
+        }
+        guard let name = systemFaceName(covering: text) else { return nil }
+        guard let face = embeddable(forFontName: name),
+              EmbeddedFontBuilder.shapedRun(for: face, text: text) != nil else { return nil }
+        return face
+    }
+
+    /// The PostScript name of the installed face CoreText would use for `text`.
+    static func systemFaceName(covering text: String) -> String? {
+        return CoreTextLock.withLock {
+            let base = CTFontCreateWithName("Helvetica" as CFString, 12, nil)
+            let units = Array(text.utf16)
+            guard !units.isEmpty else { return nil }
+            let substitute = CTFontCreateForString(base, text as CFString, CFRange(location: 0, length: units.count))
+            return CTFontCopyPostScriptName(substitute) as String
+        }
+    }
+
     /// A user-facing explanation of why `family` can't be used, or nil if it can.
     public static func embeddingProblem(family: String, matching originalFontName: String) -> String? {
         if case .failure(let reason) = pick(family: family, matching: originalFontName) { return reason.text }

@@ -149,6 +149,9 @@ final class PDFDocumentSession {
         /// The family the user picked can't be embedded (not installed as a static
         /// TrueType face, or its licence forbids embedding).
         case familyUnavailable(String)
+        /// The edit was understood but refused, with a reason worth showing —
+        /// a shaped line the splicer wouldn't write, say.
+        case refused(String)
         case failed
     }
 
@@ -598,7 +601,12 @@ final class PDFDocumentSession {
         let password = openPassword
         let style = request.style
         let onlyFamilyChanged = style.sizeScale == nil && style.color == nil && style.alignment == nil
-        if onlyFamilyChanged, unit.supportsSimpleEdit, let objectIndex = unit.primaryObjectIndex {
+        // What is being typed decides how it has to be written, not only what the
+        // line held before: Devanagari typed into an English line still needs
+        // shaping, and the per-character path would draw it unjoined.
+        let scriptOfNewText = PageModelBuilder.complexScript(inText: request.newText)
+        if onlyFamilyChanged, unit.supportsSimpleEdit, scriptOfNewText == nil,
+           let objectIndex = unit.primaryObjectIndex {
             let fontName = unit.lines.first?.runs.first?.fontName ?? ""
             let hint: PDFiumDocument.TextAlignmentHint = unit.alignment == .center ? .center
                 : (unit.alignment == .right ? .right : .left)
@@ -653,6 +661,63 @@ final class PDFDocumentSession {
                 return .applied(second.data, notice: nil)
             }
             return .coverageUnavailable
+        }
+
+        // Shaped scripts: Arabic, Hebrew, the Indic family, Thai. The characters
+        // a person types are not the glyphs the page draws, so the line is
+        // reshaped as a whole and redrawn as positioned glyphs. The regenerating
+        // engine can't do this, so a refusal here is reported rather than
+        // retried — writing unshaped letters would be worse than not editing.
+        if let script = unit.shapedScript ?? scriptOfNewText {
+            // A shaped run is drawn on one baseline, so a paragraph would
+            // collapse onto a single line. Wrapping shaped text isn't modelled.
+            guard unit.lines.count == 1 else {
+                return .refused(String(localized: "\(script) text can only be edited one line at a time. The document wasn’t changed."))
+            }
+            let fontName = unit.lines.first?.runs.first?.fontName
+            let face: EmbeddableFont?
+            if let family = style.family {
+                face = FallbackFontProvider.embeddable(family: family, matching: fontName ?? "")
+                    .flatMap { EmbeddedFontBuilder.shapedRun(for: $0, text: request.newText) != nil ? $0 : nil }
+                guard face != nil else {
+                    return .familyUnavailable(String(localized: "“\(family)” can’t draw \(script) text. Pick another family."))
+                }
+            } else {
+                face = FallbackFontProvider.embeddable(covering: request.newText, preferring: fontName)
+            }
+            guard let face, let run = EmbeddedFontBuilder.shapedRun(for: face, text: request.newText) else {
+                return .coverageUnavailable
+            }
+            let bounds = PDFiumDocument.PageRect(minX: unit.bounds.minX, minY: unit.bounds.minY,
+                                                 maxX: unit.bounds.maxX, maxY: unit.bounds.maxY)
+            let alignment: PDFiumDocument.UnitAlignment = switch style.alignment ?? unit.alignment {
+            case .left: .left
+            case .center: .center
+            case .right: .right
+            case .justify: .justify
+            }
+            let indices = unit.objectIndices
+            let knownFonts = embeddedFonts[request.pageIndex] ?? []
+            let spliced = try? await PDFiumActor.run { () -> PDFiumDocument.UnitSpliceOutcome? in
+                let doc = try PDFiumDocument(data: data, password: password)
+                defer { doc.close() }
+                return try doc.splicingUnit(originalData: data, pageIndex: request.pageIndex, objectIndices: indices,
+                                            unitBounds: bounds, newText: request.newText, alignment: alignment,
+                                            wrapsLines: false, existingFonts: knownFonts, shaping: run)
+            }
+            guard let spliced, spliced.coverageSatisfied else {
+                let reason = await PDFiumActor.run { PDFiumDocument.lastSpliceDecline ?? "?" }
+                Logger(subsystem: "com.example.pdfeditor", category: "Edit")
+                    .debug("shaped unit declined: \(reason, privacy: .public)")
+                return .refused(String(localized: "This \(script) line can’t be edited losslessly. The document wasn’t changed."))
+            }
+            remember(spliced.fonts, page: request.pageIndex)
+            Logger(subsystem: "com.example.pdfeditor", category: "Edit")
+                .debug("spliced shaped unit (+\(spliced.data.count - data.count) bytes)")
+            // A reshaped line can come out wider than the slot it sits in, so it
+            // gets the same warning a Latin one would.
+            return .applied(spliced.data,
+                            notice: await notice(lineDelta: 0, writtenBounds: spliced.writtenBounds, request: request))
         }
 
         // Unit planner.

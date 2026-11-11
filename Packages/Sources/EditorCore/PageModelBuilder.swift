@@ -106,7 +106,15 @@ public enum PageModelBuilder {
         var segments: [WorkSegment] = []
         for line in lines {
             let ordered = line.sorted { $0.originX < $1.originX }
-            let lineSegments = splitLineIntoSegments(ordered)
+            var lineSegments = splitLineIntoSegments(ordered)
+            // Glyphs sit on the page left to right whatever the script, so a
+            // right-to-left line comes out of that sort backwards. Put its runs
+            // back into reading order, which is the order a person typed them
+            // and the only order worth showing in an editor or handing to a
+            // shaper. Runs keep their own geometry; only the sequence changes.
+            for i in lineSegments.indices where isRightToLeft(lineSegments[i].runs) {
+                lineSegments[i].runs = logicalOrder(of: lineSegments[i].runs)
+            }
             let sharesBaseline = lineSegments.count > 1
             for var seg in lineSegments {
                 seg.sharesBaseline = sharesBaseline
@@ -279,20 +287,30 @@ public enum PageModelBuilder {
                 editable = false; reason = "Text on a rotated page can’t be edited yet."
             } else if segs.contains(where: { $0.hasRotatedGlyph }) {
                 editable = false; reason = "Rotated text can’t be edited yet."
-            } else if let script = complexScript(in: lines) {
-                // Right-to-left and Indic text is reordered and shaped between the
-                // characters and the glyphs on the page. Editing it would need a
-                // shaping engine; offering it would only produce broken text.
-                editable = false; reason = "\(script) text can’t be edited yet."
+            }
+            // Right-to-left and Indic text is reordered and shaped between the
+            // characters and the glyphs on the page, so it is edited through a
+            // shaper: the whole line is reshaped and redrawn, never patched.
+            // Wrapping it across lines is not modelled, so paragraphs stay out.
+            var shapedScript: String? = nil
+            if editable, let script = complexScript(in: lines) {
+                if lines.count == 1 {
+                    shapedScript = script
+                } else {
+                    editable = false
+                    reason = "\(script) paragraphs can’t be edited yet, only single lines."
+                }
             }
 
-            let objectIndices = Set(segs.flatMap { $0.runs.flatMap(\.objectIndices) })
+            // A character the engine couldn't attribute to an object comes back
+            // as -1; it is not an object anyone can edit, so it never counts.
+            let objectIndices = Set(segs.flatMap { $0.runs.flatMap(\.objectIndices) }).filter { $0 >= 0 }
             let primaryObjectIndex = objectIndices.count == 1 ? objectIndices.first : nil
 
             units.append(TextUnit(
                 id: uid, kind: kind, lines: lines, alignment: alignment,
                 bounds: bounds, editable: editable, notEditableReason: reason,
-                primaryObjectIndex: primaryObjectIndex
+                primaryObjectIndex: primaryObjectIndex, shapedScript: shapedScript
             ))
         }
         return units
@@ -404,10 +422,78 @@ public enum PageModelBuilder {
         return shapes
     }
 
+    /// Whether a line reads right to left: more of its directional characters
+    /// are Arabic or Hebrew than are Latin. Neutrals — digits, punctuation,
+    /// spaces — don't vote.
+    static func isRightToLeft(_ runs: [Run]) -> Bool {
+        var rtl = 0, ltr = 0
+        for run in runs {
+            for scalar in run.text.unicodeScalars {
+                if isRightToLeftScalar(scalar.value) { rtl += 1 }
+                else if (0x41...0x5A).contains(scalar.value) || (0x61...0x7A).contains(scalar.value)
+                            || (0x00C0...0x024F).contains(scalar.value) { ltr += 1 }
+            }
+        }
+        return rtl > ltr
+    }
+
+    static func isRightToLeftScalar(_ value: UInt32) -> Bool {
+        switch value {
+        case 0x0590...0x05FF, 0x0600...0x06FF, 0x0700...0x074F, 0x0750...0x077F,
+             0x0780...0x07BF, 0x07C0...0x07FF, 0x08A0...0x08FF,
+             0xFB1D...0xFB4F, 0xFB50...0xFDFF, 0xFE70...0xFEFF: return true
+        default: return false
+        }
+    }
+
+    /// Turns a right-to-left line's runs from the order they are drawn in into
+    /// the order they are read in. Runs of each direction are found in the
+    /// visual sequence, the sequence of runs is reversed, and the text inside a
+    /// right-to-left run is reversed with it. A left-to-right stretch — a brand
+    /// name, a version number — keeps its own direction, as it should.
+    static func logicalOrder(of runs: [Run]) -> [Run] {
+        var groups: [(rtl: Bool, runs: [Run])] = []
+        for run in runs {
+            let rtl = isRightToLeft([run]) || run.text.unicodeScalars.allSatisfy { !isStrong($0.value) }
+            if var last = groups.last, last.rtl == rtl {
+                last.runs.append(run); groups[groups.count - 1] = last
+            } else {
+                groups.append((rtl, [run]))
+            }
+        }
+        // Trailing neutrals belong with the text before them, not after.
+        return groups.reversed().flatMap { group -> [Run] in
+            guard group.rtl else { return group.runs }
+            return group.runs.reversed().map { run in
+                var reversed = run
+                reversed.text = String(run.text.reversed())
+                return reversed
+            }
+        }
+    }
+
+    /// Whether a character has a direction of its own, rather than taking one
+    /// from its neighbours the way digits and punctuation do.
+    static func isStrong(_ value: UInt32) -> Bool {
+        if isRightToLeftScalar(value) { return true }
+        return (0x41...0x5A).contains(value) || (0x61...0x7A).contains(value) || (0x00C0...0x02AF).contains(value)
+            || (0x0370...0x058F).contains(value) || (0x0900...0x1FFF).contains(value)
+    }
+
     /// The name of a script in `lines` that needs shaping or reordering, if any.
     static func complexScript(in lines: [LineSegment]) -> String? {
         for line in lines {
-            for scalar in line.text.unicodeScalars {
+            if let script = complexScript(inText: line.text) { return script }
+        }
+        return nil
+    }
+
+    /// The same question asked of a plain string — what someone has just typed,
+    /// which decides how it has to be written even if the line it replaces was
+    /// in a script that needed no shaping at all.
+    public static func complexScript(inText text: String) -> String? {
+        do {
+            for scalar in text.unicodeScalars {
                 switch scalar.value {
                 case 0x0590...0x05FF, 0xFB1D...0xFB4F: return String(localized: "Hebrew")
                 case 0x0600...0x06FF, 0x0750...0x077F, 0x08A0...0x08FF, 0xFB50...0xFDFF, 0xFE70...0xFEFF:
@@ -425,6 +511,7 @@ public enum PageModelBuilder {
                 case 0x0C80...0x0CFF: return String(localized: "Kannada")
                 case 0x0D00...0x0D7F: return String(localized: "Malayalam")
                 case 0x0D80...0x0DFF: return String(localized: "Sinhala")
+                case 0x0E00...0x0E7F: return String(localized: "Thai")
                 case 0x0E80...0x0EFF: return String(localized: "Lao")
                 case 0x0F00...0x0FFF: return String(localized: "Tibetan")
                 case 0x1780...0x17FF: return String(localized: "Khmer")

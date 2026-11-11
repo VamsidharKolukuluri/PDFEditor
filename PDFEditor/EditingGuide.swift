@@ -14,6 +14,7 @@ struct EditingGuideView: View {
         ("Merge", "File › Insert Pages from PDF… adds another document's pages after the current one."),
         ("Pages", "Page menu, or right-click a thumbnail: rotate (⌘[ / ⌘]), move up or down (⌥⌘↑ / ⌥⌘↓), insert a blank page, delete."),
         ("Keyboard", "In Arrange mode, Tab selects the next object and ⇧Tab the previous one."),
+        ("Arabic, Hebrew, Indic and Thai", "Editable a line at a time. The line is reshaped as a whole, so letters join correctly and right-to-left text grows from its right edge. Paragraphs in these scripts aren’t editable yet."),
         ("Undo", "Every change is one step: ⌘Z / ⇧⌘Z."),
         ("Fidelity", "Edits are written as incremental updates: the original bytes of your file are never rewritten, and protected files stay protected."),
     ]

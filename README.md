@@ -35,9 +35,13 @@ geometry, with CoreText for font matching.
   to place at a default size or drag to size it; the new object is selected and
   editable at once. **Replace Image…** swaps a picture while keeping its frame.
 - Password-protected files get the same lossless treatment and stay protected.
+- **Scripts that shape and reorder** — Arabic, Hebrew, the Indic family, Thai —
+  are editable a line at a time. The line is reshaped as a whole and redrawn, so
+  letters join correctly, vowel signs land where they belong and right-to-left
+  text grows from its right edge. Paragraphs in these scripts, and lines the
+  editor can't rewrite faithfully, say so and change nothing.
 - Rotated pages: everything can be moved, resized, restyled or deleted; text on
-  them is read-only for now, as is text in scripts that need shaping or
-  reordering (Arabic, Hebrew, the Indic scripts) — the app says so on hover.
+  them is read-only for now — the app says so on hover.
 - **Merge:** File › Insert Pages from PDF… copies another document's pages in,
   with their fonts and images, after the current page.
 - **Pages:** the Page menu (or right-click a thumbnail) rotates (⌘[ / ⌘]), reorders

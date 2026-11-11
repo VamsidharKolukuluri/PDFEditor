@@ -76,9 +76,12 @@ struct DetectionTests {
         #expect(PageModelBuilder.complexScript(in: [line("עברית")]) == "Hebrew")
         #expect(PageModelBuilder.complexScript(in: [line("हिन्दी")]) == "Devanagari")
         #expect(PageModelBuilder.complexScript(in: [line("தமிழ்")]) == "Tamil")
-        // Latin, Greek, Cyrillic, CJK and Thai are laid out left to right without
-        // reordering, so they stay editable.
-        for text in ["Hello", "Ελληνικά", "Русский", "日本語の文字", "한국어", "ไทย"] {
+        // Thai doesn't reorder, but it stacks vowels and tone marks above and
+        // below the consonant, so its glyphs aren't its characters either.
+        #expect(PageModelBuilder.complexScript(in: [line("ไทย")]) == "Thai")
+        // Latin, Greek, Cyrillic and CJK are laid out one glyph per character,
+        // left to right, so they take the ordinary editing path.
+        for text in ["Hello", "Ελληνικά", "Русский", "日本語の文字", "한국어"] {
             #expect(PageModelBuilder.complexScript(in: [line(text)]) == nil, "\(text)")
         }
     }

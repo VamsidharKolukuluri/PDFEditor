@@ -417,6 +417,62 @@ Verified by importing page 1 of each of 120 real PDFs into a three-page target:
 File › Insert Pages from PDF… inserts the chosen document's pages after the
 current one as one undoable step.
 
+## Editing text in scripts that shape and reorder
+
+Arabic, Hebrew, Devanagari, Thai and their neighbours don't draw one glyph per
+character. Letters join and change form by context, vowel signs move across the
+consonant they follow, pairs collapse into ligatures, and whole runs read right
+to left. The character-by-character path every Latin edit takes cannot write
+these scripts at all, so until now the editor marked such lines not editable.
+
+They are now edited through a shaper. CoreText lays the typed text out with the
+face that will be embedded and reports the glyphs it chose, in the order and at
+the offsets they belong on the page. Those glyphs are written as Identity-H
+codes with explicit positioning, which reproduces that layout exactly, and the
+subset embedded alongside carries the glyphs the shaping produced rather than
+the ones the characters map to. A ToUnicode map runs the other way so the text
+still extracts, copies and reads aloud as it was typed.
+
+Four decisions worth recording:
+
+- **The whole line is replaced, never patched.** Changing one word changes the
+  joining of its neighbours, so there is no such thing as editing part of a
+  shaped run. The unit's showing operators are neutralised and one new text
+  block is drawn from the unit's own bounds, which also means nothing depends
+  on where the old pen ended up. Right-to-left runs anchor to the right edge.
+  Paragraphs are still refused: wrapping shaped text across lines is not
+  modelled, and a wrong line break would be worse than no edit.
+
+- **`/ActualText` for left-to-right scripts only.** The Devanagari short-i is
+  drawn before the consonant it follows, so without help the text copies out in
+  the order the glyphs sit. A marked-content span carrying the typed text fixes
+  that. Right-to-left runs must not have one: readers already reorder those
+  back to logical order, and a span would be reversed a second time. Measured
+  both ways — with the span, Arabic came back as `ابحرم ملاعلاب`.
+
+- **The model now reads right-to-left lines in reading order.** Glyphs sit on
+  the page left to right whatever the script, so sorting them by position gave
+  a reversed string — what the editor showed, and what any edit would reshape.
+  Directional runs are found in the visual sequence and the sequence reversed,
+  so an Arabic line quoting a product name in Latin keeps that name readable.
+
+- **Advances come from the font dictionary, not the engine.** A run the engine
+  reports no characters for — a space in a font without `/ToUnicode` — can't be
+  measured from the page, and a neighbouring line would shift. The widths are
+  in the file either way. Reading them there took Devanagari from 5 lines in 30
+  to 30 in 30.
+
+Mixed-direction lines are verified by character content rather than exact
+order: a sentence that quotes a Latin name has no single order a writer and a
+reader agree on, but nothing may be lost, gained or swapped. Single-direction
+lines keep the strict check.
+
+Measured on Apple's own macOS licence in four scripts, rewriting every shaped
+line on page 1: Arabic 24/30, Hebrew 25/30, Devanagari 30/30, Thai 2/2. The
+rest are refused with the document untouched and a reason given. Rendering was
+inspected, not just extraction — joined forms, conjuncts and the reordered
+short-i all draw correctly.
+
 Milestones: M7 content-stream splicer (text first, drop FidelityGuard
 re-pinning); M8 object selection, move and resize for images and vector paths
 (matrix edits), with handles; M9 path editing (segments/points, stroke/fill);

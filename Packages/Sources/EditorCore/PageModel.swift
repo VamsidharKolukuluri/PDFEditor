@@ -59,6 +59,10 @@ public struct TextUnit: Sendable, Identifiable, Equatable {
     /// The single owning text object when all runs share one; nil for multi-object
     /// units (paragraphs, kerned multi-run lines) that need the full planner.
     public var primaryObjectIndex: Int?
+    /// The script this unit is written in when its characters aren't its glyphs —
+    /// Arabic, Hebrew, Devanagari, Thai and the rest. Editing these goes through
+    /// a shaper, and the whole line is rewritten rather than patched.
+    public var shapedScript: String?
 
     public var text: String { lines.map(\.text).joined(separator: "\n") }
 
@@ -70,8 +74,11 @@ public struct TextUnit: Sendable, Identifiable, Equatable {
         Array(Set(lines.flatMap { $0.runs.flatMap(\.objectIndices) })).filter { $0 >= 0 }.sorted()
     }
 
-    /// Whether the single-object fast path applies: one object, one line.
-    public var supportsSimpleEdit: Bool { editable && primaryObjectIndex != nil && lines.count == 1 }
+    /// Whether the single-object fast path applies: one object, one line. Shaped
+    /// scripts never take it: their glyphs are chosen for the whole run at once.
+    public var supportsSimpleEdit: Bool {
+        editable && primaryObjectIndex != nil && lines.count == 1 && shapedScript == nil
+    }
 }
 
 public struct DetectedImage: Sendable, Identifiable, Equatable {

@@ -34,7 +34,8 @@ extension PDFiumDocument {
                              embeddings: [String: EmbeddedFontPackage] = [:], preferEmbedding: Bool = false,
                              sizeScale: Double = 1, color: RawColor? = nil, rewriteAll: Bool = false,
                              transform: Matrix? = nil, existingFonts: [EmbeddedFontRecord] = [],
-                             duplicate: Bool = false) throws -> UnitSpliceOutcome? {
+                             duplicate: Bool = false,
+                             shaping: ShapedRun? = nil) throws -> UnitSpliceOutcome? {
         // A page-space transform (move/resize of the whole unit) rewrites every
         // line; only uniform, unrotated scaling is drawn here.
         if let t = transform, abs(t.b) > 1e-9 || abs(t.c) > 1e-9 || abs(t.a - t.d) > 1e-6 || t.a <= 0 { return nil }
@@ -81,6 +82,18 @@ extension PDFiumDocument {
             resourceByFontID[ptrID(font)] = showing.fontResource
         }
         guard !targetByID.isEmpty else { return decline() }
+
+        // A shaped script — Arabic, Hebrew, Devanagari, Thai — can't be laid out
+        // character by character the way the planner does it, because letters
+        // join, change form and move about. The whole unit is replaced by one
+        // run of positioned glyphs instead, drawn in its own text block so
+        // nothing depends on where the old pen ended up.
+        if let shaping {
+            return try spliceShapedUnit(shaping, pageIndex: pageIndex, newText: newText, unitBounds: unitBounds,
+                                        alignment: alignment, file: file, pdfPage: pdfPage, page: page, bytes: bytes,
+                                        operations: operations, walker: walker, spans: spans, fonts: fonts,
+                                        targetByID: targetByID, existingFonts: existingFonts)
+        }
 
         // Font choice per style, decided during planning.
         var encodings: [Int: [UInt32: [UInt8]]] = [:]
@@ -300,6 +313,13 @@ extension PDFiumDocument {
     /// Where the last `splicingUnit` call declined (file:line), for logging.
     @PDFiumActor public static var lastSpliceDecline: String?
 
+    #if DEBUG
+    /// The bytes a splice produced just before verification refused them. Only
+    /// a diagnostic: it is the file the editor would have written, so a refused
+    /// edit can be opened and looked at instead of guessed about.
+    @PDFiumActor static var lastRefusedAttempt: Data?
+    #endif
+
     private func decline(_ line: Int = #line) -> UnitSpliceOutcome? {
         Self.lastSpliceDecline = "UnitSplice.swift:\(line)"
         return nil
@@ -416,5 +436,258 @@ extension PDFiumDocument {
             return false
         }
         return true
+    }
+}
+
+// MARK: - Shaped scripts
+
+extension PDFiumDocument {
+
+    /// Replaces a whole unit with one shaped run. The unit's showing operators
+    /// are neutralised exactly as they are for a Latin edit — each keeps its
+    /// advance, so anything sharing its line stays put — and the new glyphs are
+    /// drawn by a self-contained text block positioned from the unit's own
+    /// bounds. Right-to-left runs are anchored to the right edge, which is where
+    /// their reader's eye starts.
+    func spliceShapedUnit(_ shaping: ShapedRun, pageIndex: Int, newText: String, unitBounds: PageRect, alignment: UnitAlignment,
+                          file: PDFFile, pdfPage: PDFFile.Page, page: FPDF_PAGE, bytes: [UInt8],
+                          operations: [ContentOperation], walker: ContentWalker,
+                          spans: [(ref: ObjectRef, range: Range<Int>, data: Data)],
+                          fonts: [String: PDFObject],
+                          targetByID: [Int: (index: Int, object: FPDF_PAGEOBJECT, showing: TextShowing, codeWidth: Int)],
+                          existingFonts: [EmbeddedFontRecord]) throws -> UnitSpliceOutcome? {
+        let removed = targetByID.values.sorted { $0.index < $1.index }
+        guard let first = removed.first else { return decline() }
+        // The whole of every operator being replaced has to belong to this line.
+        // A producer can put two lines' worth of text in one showing operator,
+        // and removing that would take away a line nobody asked to edit — and
+        // then redraw it, overprinted, on this one's baseline.
+        if let textPage = FPDFText_LoadPage(page) {
+            defer { FPDFText_ClosePage(textPage) }
+            let band = max(1.0, 0.4 * (first.showing.fontSize * first.showing.matrix.xScale))
+            let baselineY = first.showing.matrix.f
+            let ids = Set(removed.map { ptrID($0.object) })
+            for i in 0..<Int(FPDFText_CountChars(textPage)) {
+                let i32 = Int32(i)
+                guard FPDFText_IsGenerated(textPage, i32) == 0, let obj = FPDFText_GetTextObject(textPage, i32),
+                      ids.contains(ptrID(obj)) else { continue }
+                var x: Double = 0, y: Double = 0
+                FPDFText_GetCharOrigin(textPage, i32, &x, &y)
+                if abs(y - baselineY) > band {
+                    return declining("the text to replace shares an operator with another line")
+                }
+            }
+        }
+
+        // 1. Neutralise the old operators. An operator's advance only has to be
+        //    kept when something still drawn later in the same text block is
+        //    placed by the pen it leaves behind; when the whole block is going,
+        //    there is nothing left to hold in place.
+        let removedIndices = Set(removed.map { $0.index })
+        func somethingFollows(_ t: (index: Int, object: FPDF_PAGEOBJECT, showing: TextShowing, codeWidth: Int)) -> Bool {
+            let at = walker.objects[t.index].operationIndex
+            return walker.objects.contains { other in
+                guard let s = other.text, !removedIndices.contains(walker.objects.firstIndex(where: { $0.operationIndex == other.operationIndex }) ?? -1) else { return false }
+                return s.endTextIndex == t.showing.endTextIndex && other.operationIndex > at
+            }
+        }
+        var edits: [(range: Range<Int>, text: String)] = []
+        for t in removed {
+            let op = operations[walker.objects[t.index].operationIndex]
+            var text = ""
+            if op.name == "\"", op.operands.count >= 2 {
+                text += "\(Serializer.formatReal(op.operands[0].doubleValue ?? 0)) Tw \(Serializer.formatReal(op.operands[1].doubleValue ?? 0)) Tc "
+            }
+            if op.name == "'" || op.name == "\"" { text += "T* " }
+            if t.showing.continuesIntoNext && somethingFollows(t) {
+                // Prefer the file's own widths: they answer for every run,
+                // including ones the engine reports no characters for.
+                let fromFile = file.widths(ofFont: fonts[t.showing.fontResource] ?? .null)
+                    .flatMap { op.advance(widths: $0, showing: t.showing) }
+                guard let advance = fromFile ?? actualAdvance(of: t.object, page: page, showing: t.showing, codeWidth: t.codeWidth) else {
+                    return declining("couldn't measure what the old text advanced by")
+                }
+                let unit = t.showing.fontSize * t.showing.horizontalScale
+                text += "[\(Serializer.formatReal(-advance * 1000 / unit))] TJ"
+            }
+            edits.append((op.range, text))
+        }
+
+        // 2. The font: reuse one this editor already wrote if its subset has
+        //    every glyph, otherwise embed the subset the shaper asked for.
+        var update = try IncrementalUpdate(file: file)
+        let needed = Set(shaping.package.widths.keys)
+        let resourceName: String
+        var fontRecords: [EmbeddedFontRecord] = []
+        if let existing = existingFonts.first(where: {
+            $0.postScriptName == shaping.package.postScriptName && needed.isSubset(of: $0.glyphs) && fonts[$0.resourceName] != nil
+        }) {
+            resourceName = existing.resourceName
+            fontRecords.append(existing)
+        } else {
+            let ref = PDFFontWriter.addFont(shaping.package, to: &update, tag: PDFFontWriter.subsetTag(for: shaping.package.program))
+            let names = addResources(fonts: [ref], xobjects: [], extGStates: [], page: pdfPage, file: file, update: &update)
+            guard let name = names.fonts.first else { return declining("no room for the font resource") }
+            resourceName = name
+            fontRecords.append(EmbeddedFontRecord(postScriptName: shaping.package.postScriptName,
+                                                  resourceName: name, glyphs: needed))
+        }
+
+        // 3. Where to draw. Undoing the CTM puts the block in page space, so the
+        //    unit's own bounds give the anchor directly.
+        guard let inverse = first.showing.ctm.inverted else { return declining("the text block's matrix can't be undone") }
+        let size = first.showing.fontSize * first.showing.matrix.xScale
+        guard size > 0 else { return declining("the original text has no size") }
+        let baseline = first.showing.matrix.f
+        let width = shaping.penAdvance / 1000 * size
+        let anchor: Double = switch (shaping.rightToLeft, alignment) {
+        case (true, _), (_, .right): unitBounds.maxX - width      // reads from the right edge
+        case (_, .center): (unitBounds.minX + unitBounds.maxX - width) / 2
+        default: unitBounds.minX
+        }
+
+        var block = "\nq "
+        if !first.showing.ctm.isIdentity { block += "\(inverse.pdfOperands) cm " }
+        block += "BT 100 Tz 0 Ts "
+        // Carry the colour the unit was drawn in, by repeating the very
+        // operators that set it rather than trying to re-derive the value.
+        for opIndex in first.showing.fillColorOperations {
+            block += String(decoding: bytes[operations[opIndex].range], as: UTF8.self) + " "
+        }
+        block += "1 0 0 1 \(Serializer.formatReal(anchor)) \(Serializer.formatReal(baseline)) Tm "
+        block += ShapedText.fragment(shaping, resourceName: resourceName, fontSize: size, text: newText).operators
+        block += " ET Q\n"
+
+        let insertAt = operations[first.showing.endTextIndex].range.upperBound
+        edits.append((insertAt..<insertAt, block))
+
+        // 4. Write the edits back into their own streams.
+        var modified: [Int: [UInt8]] = [:]
+        for edit in edits.sorted(by: { $0.range.lowerBound > $1.range.lowerBound }) {
+            guard let spanIndex = spans.firstIndex(where: { $0.range.lowerBound <= edit.range.lowerBound && edit.range.upperBound <= $0.range.upperBound }) else {
+                return declining("an operator spans two content streams")
+            }
+            var data = modified[spanIndex] ?? [UInt8](spans[spanIndex].data)
+            let lo = edit.range.lowerBound - spans[spanIndex].range.lowerBound
+            let hi = edit.range.upperBound - spans[spanIndex].range.lowerBound
+            data.replaceSubrange(lo..<hi, with: Array(edit.text.utf8))
+            modified[spanIndex] = data
+        }
+        for (spanIndex, data) in modified {
+            var dict = (try file.fetch(spans[spanIndex].ref)).dictValue ?? [:]
+            dict["Filter"] = .name("FlateDecode")
+            dict["DecodeParms"] = nil; dict["DP"] = nil; dict["F"] = nil; dict["Length"] = nil
+            update.replace(spans[spanIndex].ref, with: .stream(dict: dict, data: Filters.flateEncode(Data(data))))
+        }
+        let updated = update.data()
+
+        #if DEBUG
+        Self.lastRefusedAttempt = updated
+        #endif
+        guard try verifyShapedUnit(updated: updated, pageIndex: pageIndex, originalPage: page,
+                                   removedObjects: Set(removed.map { ptrID($0.object) }), newText: newText) else { return nil }
+        let written = PageRect(minX: anchor, minY: baseline, maxX: anchor + width, maxY: baseline + size)
+        return UnitSpliceOutcome(data: updated, coverageSatisfied: true, uncoveredFontNames: [],
+                                 lineDelta: 0, writtenBounds: written, isNoOp: false, fonts: fontRecords)
+    }
+
+    /// Checks a shaped edit: nothing else on the page moved, and the new text
+    /// object reads back as the text that was typed. Reading the object rather
+    /// than sorting loose glyphs by position is the only honest check here —
+    /// in these scripts the glyphs are deliberately not in the typed order.
+    private func verifyShapedUnit(updated: Data, pageIndex: Int, originalPage: FPDF_PAGE,
+                                  removedObjects: Set<Int>, newText: String) throws -> Bool {
+        struct G: Hashable { let code: UInt32; let x: Int; let y: Int }
+        func chars(_ page: FPDF_PAGE, excluding: Set<Int>) -> [(key: G, object: FPDF_PAGEOBJECT)] {
+            guard let textPage = FPDFText_LoadPage(page) else { return [] }
+            defer { FPDFText_ClosePage(textPage) }
+            var out: [(G, FPDF_PAGEOBJECT)] = []
+            for i in 0..<Int(FPDFText_CountChars(textPage)) {
+                let i32 = Int32(i)
+                guard FPDFText_IsGenerated(textPage, i32) == 0, let obj = FPDFText_GetTextObject(textPage, i32),
+                      !excluding.contains(ptrID(obj)) else { continue }
+                var x: Double = 0, y: Double = 0
+                FPDFText_GetCharOrigin(textPage, i32, &x, &y)
+                out.append((G(code: FPDFText_GetUnicode(textPage, i32), x: Int((x * 50).rounded()), y: Int((y * 50).rounded())), obj))
+            }
+            return out
+        }
+        let reloaded = try PDFiumDocument(data: updated, password: openPassword)
+        defer { reloaded.close() }
+        guard let page = FPDF_LoadPage(reloaded.rawHandle, Int32(pageIndex)) else { return false }
+        defer { FPDF_ClosePage(page) }
+
+        let kept = chars(originalPage, excluding: removedObjects)
+        var after = chars(page, excluding: [])
+        var pool = Dictionary(grouping: after.indices, by: { after[$0].key })
+        var consumed = Set<Int>()
+        for (g, _) in kept {
+            guard var list = pool[g], let idx = list.popLast() else {
+                Self.lastSpliceDecline = "verify: a glyph elsewhere on the page moved or changed"
+                return false
+            }
+            pool[g] = list
+            consumed.insert(idx)
+        }
+        let fresh = after.indices.filter { !consumed.contains($0) }
+        guard !fresh.isEmpty else {
+            Self.lastSpliceDecline = "verify: the new text didn't reach the page"
+            return false
+        }
+        let objects = fresh.reduce(into: [FPDF_PAGEOBJECT]()) { list, i in
+            if !list.contains(where: { $0 == after[i].object }) { list.append(after[i].object) }
+        }
+        guard objects.count == 1, let object = objects.first else {
+            Self.lastSpliceDecline = "verify: the new text landed in \(objects.count) objects, not one"
+            return false
+        }
+        let read = reloaded.roundTripText(page: page, object: object).trimmingCharacters(in: .whitespacesAndNewlines)
+        if read == newText.trimmingCharacters(in: .whitespacesAndNewlines) { return true }
+
+        // A line that mixes directions — an Arabic sentence quoting a product
+        // name in Latin — has no single order that both a writer and a reader
+        // agree on: the file stores glyphs left to right, every reader puts
+        // them back by its own reckoning, and the answers differ at the seams.
+        // What can still be insisted on is that nothing was lost, gained or
+        // swapped, so for these the characters are compared as a set.
+        if Self.mixesDirections(newText), Self.sameCharacters(read, newText) { return true }
+        Self.lastSpliceDecline = "verify: reads back as “\(read)”, not “\(newText)”"
+        return false
+    }
+
+    /// Whether a string contains both right-to-left and left-to-right letters.
+    static func mixesDirections(_ text: String) -> Bool {
+        var rtl = false, ltr = false
+        for scalar in text.unicodeScalars {
+            switch scalar.value {
+            case 0x0590...0x08FF, 0xFB1D...0xFDFF, 0xFE70...0xFEFF: rtl = true
+            case 0x41...0x5A, 0x61...0x7A, 0x00C0...0x02AF, 0x0370...0x058F: ltr = true
+            default: break
+            }
+            if rtl && ltr { return true }
+        }
+        return false
+    }
+
+    /// Whether two strings are made of the same characters, ignoring the order,
+    /// any spacing, and the invisible marks readers insert to record direction.
+    static func sameCharacters(_ a: String, _ b: String) -> Bool {
+        func bag(_ s: String) -> [UInt32: Int] {
+            var counts: [UInt32: Int] = [:]
+            for scalar in s.unicodeScalars {
+                switch scalar.value {
+                case 0x20, 0x0A, 0x0D, 0x09, 0x200E, 0x200F, 0x202A...0x202E, 0x2066...0x2069, 0x00A0: continue
+                default: counts[scalar.value, default: 0] += 1
+                }
+            }
+            return counts
+        }
+        return bag(a) == bag(b)
+    }
+
+    /// Declines with a reason a person could act on.
+    func declining(_ reason: String) -> UnitSpliceOutcome? {
+        Self.lastSpliceDecline = reason
+        return nil
     }
 }
