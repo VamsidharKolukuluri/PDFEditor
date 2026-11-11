@@ -44,6 +44,12 @@ struct ViewerCommands: Commands {
                 .disabled(viewer?.selection == nil)
             Button("Delete Selection") { viewer?.pendingArrangeCommand = .delete }
                 .disabled(viewer?.selection == nil)
+            Button("Bring to Front") { viewer?.pendingArrangeCommand = .bringToFront }
+                .keyboardShortcut("]", modifiers: [.command, .shift])
+                .disabled(viewer?.selection == nil)
+            Button("Send to Back") { viewer?.pendingArrangeCommand = .sendToBack }
+                .keyboardShortcut("[", modifiers: [.command, .shift])
+                .disabled(viewer?.selection == nil)
         }
         CommandMenu("Page") {
             Button("Rotate Left") { viewer?.pendingPageCommand = .rotateLeft }

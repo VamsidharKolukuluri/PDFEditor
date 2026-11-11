@@ -4,7 +4,7 @@
 
 ### Engine (`Scripts/test-packages.sh`)
 
-134 tests (several parameterized) passing, zero warnings, Swift 6 strict
+135 tests (several parameterized) passing, zero warnings, Swift 6 strict
 concurrency. Repeated full runs are stable.
 
 | Brief test | What is checked | Status |
@@ -45,6 +45,7 @@ concurrency. Repeated full runs are stable.
 | Endurance | 50 mixed operations on one document: all apply, the file stays valid, the original bytes are never rewritten, growth under 6× with ≤3 embedded fonts; 50 edits from the same source never mutate it | ✅ |
 | Complex scripts | Arabic, Hebrew, Devanagari and Tamil are named and not offered for editing; Latin, Greek, Cyrillic, CJK and Thai stay editable | ✅ |
 | Page updates stay small | A no-op reorder adds < 400 bytes; rotating one page touches that page, not every page | ✅ |
+| Z-order | An image moves to the last object and back to the first, keeping its position, with the text untouched | ✅ |
 | PDFSyntax | Lexer/parser, Flate round trip, PNG predictor, ASCII filters, pages + content via xref table and xref stream (object streams), broken-xref reconstruction, incremental update on both xref styles | ✅ |
 | Consecutive cells | Editing R3C1, R3C2, R3C3 one after another all apply (PDFium's generated trailing space is not a coverage failure) | ✅ |
 | Fidelity | Header band colour and coloured text survive an edit | ✅ |

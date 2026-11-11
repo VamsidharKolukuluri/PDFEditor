@@ -10,6 +10,7 @@ struct EditingGuideView: View {
         ("Shapes", "Double-click a shape to edit its points: drag a point, ⌥-click an edge to add one, select a point and press Delete to remove it. The panel sets fill, stroke and line width."),
         ("Insert", "Toolbar +: Text, Rectangle, Line or Image. Click to place at a default size or drag to size it. Esc drops the tool."),
         ("Images", "Select an image and choose Replace Image… in the panel to swap the picture while keeping its frame."),
+        ("Order", "⇧⌘] brings the selection in front of everything else, ⇧⌘[ puts it behind."),
         ("Pages", "Page menu, or right-click a thumbnail: rotate (⌘[ / ⌘]), move up or down (⌥⌘↑ / ⌥⌘↓), insert a blank page, delete."),
         ("Keyboard", "In Arrange mode, Tab selects the next object and ⇧Tab the previous one."),
         ("Undo", "Every change is one step: ⌘Z / ⇧⌘Z."),

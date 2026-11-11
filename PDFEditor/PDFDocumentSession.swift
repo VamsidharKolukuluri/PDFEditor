@@ -170,6 +170,8 @@ final class PDFDocumentSession {
             indirect case group([Target])
             /// Copies of the items, offset (displayed space).
             indirect case duplicate([Target], dx: Double, dy: Double)
+            /// Painted last (front) or first (back).
+            case zOrder([Int], toFront: Bool)
         }
         let pageIndex: Int
         let target: Target
@@ -183,6 +185,7 @@ final class PDFDocumentSession {
             if case .replaceImage = target { return String(localized: "Replace Image") }
             if case .pathEdit(_, let edit) = target { if case .remove = edit { return String(localized: "Remove Point") } else { return String(localized: "Add Point") } }
             if case .duplicate = target { return String(localized: "Duplicate") }
+            if case .zOrder(_, let toFront) = target { return toFront ? String(localized: "Bring to Front") : String(localized: "Send to Back") }
             if delete { return String(localized: "Delete") }
             if restyle != nil { return String(localized: "Restyle Shape") }
             if let t = transform, abs(t.a - 1) < 1e-6, abs(t.d - 1) < 1e-6 { return String(localized: "Move") }
@@ -437,6 +440,14 @@ final class PDFDocumentSession {
                 if let moved, moved.coverageSatisfied { bytes = moved.data }
             }
             return .applied(bytes)
+        case .zOrder(let indices, let toFront):
+            let outcome = try? await PDFiumActor.run { () -> PDFiumDocument.ObjectSpliceOutcome? in
+                let doc = try PDFiumDocument(data: data, password: password)
+                defer { doc.close() }
+                return try doc.splicingZOrder(originalData: data, pageIndex: request.pageIndex, objectIndices: indices, toFront: toFront)
+            }
+            guard let outcome else { return .failed(String(localized: "This object’s order can’t be changed losslessly.")) }
+            return .applied(outcome.data)
         case .pathEdit(let objectIndex, let edit):
             let userEdit: PDFiumDocument.PathEdit = {
                 if case .insert(let after, let x, let y) = edit { let u = space.toUser(x: x, y: y); return .insert(afterPoint: after, x: u.x, y: u.y) }

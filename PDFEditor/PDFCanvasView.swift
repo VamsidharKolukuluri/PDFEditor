@@ -411,7 +411,12 @@ struct PDFCanvasView: NSViewRepresentable {
                 case "applyedit":
                     viewer.pendingEditCommand = .apply
                 case "arrangecmd":
-                    viewer.pendingArrangeCommand = argument == "delete" ? .delete : .duplicate
+                    switch argument {
+                    case "delete": viewer.pendingArrangeCommand = .delete
+                    case "front": viewer.pendingArrangeCommand = .bringToFront
+                    case "back": viewer.pendingArrangeCommand = .sendToBack
+                    default: viewer.pendingArrangeCommand = .duplicate
+                    }
                 case "insert":
                     switch argument {
                     case "text": viewer.insertTool = .text
@@ -1280,6 +1285,15 @@ struct PDFCanvasView: NSViewRepresentable {
 
         func clearSelection() { setSelection(nil) }
 
+        /// Paint the selection last (front) or first (back).
+        func changeZOrder(toFront: Bool) {
+            guard let sel = selection else { return }
+            let indices = sel.all.filter { $0.kind != .text }.flatMap(\.objectIndices)
+            guard !indices.isEmpty else { return }
+            pendingReselect = (sel.pageIndex, sel.bounds, lastRevision)
+            onArrange?(PDFDocumentSession.ArrangeRequest(pageIndex: sel.pageIndex, target: .zOrder(indices, toFront: toFront)))
+        }
+
         /// ⌘D: copies of the selection, offset by 20 pt right and down (far enough
         /// that a copied text line isn't read as a second line of the original),
         /// which become the selection.
@@ -1486,6 +1500,8 @@ struct PDFCanvasView: NSViewRepresentable {
             switch command {
             case .duplicate: duplicateSelection()
             case .delete: deleteSelection()
+            case .bringToFront: changeZOrder(toFront: true)
+            case .sendToBack: changeZOrder(toFront: false)
             }
         }
 

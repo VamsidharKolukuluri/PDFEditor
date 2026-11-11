@@ -197,6 +197,76 @@ extension PDFiumDocument {
         return ObjectSpliceOutcome(data: updated, newBounds: newBounds)
     }
 
+    /// Moves objects to the front (painted last) or the back (painted first).
+    /// The object's own operators are re-run at the new position under the CTM
+    /// and colour state they had, and removed from where they were.
+    public func splicingZOrder(originalData: Data, pageIndex: Int, objectIndices: [Int], toFront: Bool) throws -> ObjectSpliceOutcome? {
+        guard !objectIndices.isEmpty, let ctx = try spliceContext(originalData: originalData, pageIndex: pageIndex) else { return nil }
+        guard let page = FPDF_LoadPage(rawHandle, Int32(pageIndex)) else { throw PDFiumError.pageLoadFailed }
+        defer { FPDF_ClosePage(page) }
+        guard objectsMatchPDFium(ctx.walker.objects, page: page) else { return declineInsert() }
+        let targets = Set(objectIndices).sorted()
+
+        // Where the re-run copy goes: the end of the last stream, or the start of
+        // the first. Both inherit the identity CTM at that point only if we undo
+        // the stream's accumulated transform, so wrap each in its own q … Q.
+        var block = "\n"
+        var moved: [(index: Int, bounds: PageRect)] = []
+        for index in targets {
+            guard index < ctx.walker.objects.count, let obj = FPDFPage_GetObject(page, Int32(index)) else { return declineInsert() }
+            let object = ctx.walker.objects[index]
+            guard object.kind != .text, object.kind != .shading, !object.clipped else { return declineInsert() }
+            let startOp = ctx.operations[object.startOperationIndex], endOp = ctx.operations[object.operationIndex]
+            // At the start of a stream the CTM is identity; at the end it is the
+            // walker's final CTM. Either way, re-establish the object's own CTM.
+            let base = toFront ? ctx.walker.finalCTM : Matrix.identity
+            guard let inverse = base.inverted else { return declineInsert() }
+            let m = object.ctm.concatenated(inverse)
+            let body = String(decoding: ctx.bytes[startOp.range.lowerBound..<endOp.range.upperBound], as: UTF8.self)
+            var state = ""
+            if let text = object.text { for i in text.fillColorOperations { state += String(decoding: ctx.bytes[ctx.operations[i].range], as: UTF8.self) + " " } }
+            block += "q \(m.pdfOperands) cm \(state)\(body) Q\n"
+            var l: Float = 0, b: Float = 0, r: Float = 0, t: Float = 0
+            FPDFPageObj_GetBounds(obj, &l, &b, &r, &t)
+            moved.append((index, PageRect(minX: Double(l), minY: Double(b), maxX: Double(r), maxY: Double(t))))
+        }
+
+        // Remove the originals, then add the copy at the new end of the z-order.
+        var edits: [(range: Range<Int>, text: String)] = []
+        for index in targets {
+            let object = ctx.walker.objects[index]
+            let range = ctx.operations[object.startOperationIndex].range.lowerBound..<ctx.operations[object.operationIndex].range.upperBound
+            edits.append((range, ""))
+        }
+        guard let span = toFront ? ctx.spans.last : ctx.spans.first else { return declineInsert() }
+        let anchor = toFront ? span.range.upperBound : span.range.lowerBound
+        edits.append((anchor..<anchor, block))
+        guard let updated = try ctx.applying(edits) else { return declineInsert() }
+
+        // Verify: same number of objects, the moved ones at the new end with the
+        // same bounds, and everything else where it was.
+        let reloaded = try PDFiumDocument(data: updated, password: openPassword)
+        defer { reloaded.close() }
+        guard let newPage = FPDF_LoadPage(reloaded.rawHandle, Int32(pageIndex)) else { return declineInsert() }
+        defer { FPDF_ClosePage(newPage) }
+        let count = Int(FPDFPage_CountObjects(page))
+        guard Int(FPDFPage_CountObjects(newPage)) == count else { return declineInsert() }
+        var newBounds: [PageRect] = []
+        for (offset, item) in moved.enumerated() {
+            let newIndex = toFront ? count - moved.count + offset : offset
+            guard let object = FPDFPage_GetObject(newPage, Int32(newIndex)) else { return declineInsert() }
+            var l: Float = 0, b: Float = 0, r: Float = 0, t: Float = 0
+            FPDFPageObj_GetBounds(object, &l, &b, &r, &t)
+            let got = PageRect(minX: Double(l), minY: Double(b), maxX: Double(r), maxY: Double(t))
+            guard Self.close(got, item.bounds, tolerance: 1.0) else {
+                Self.lastSpliceDecline = "z-order verify: object at \(newIndex) is \(got), expected \(item.bounds)"
+                return nil
+            }
+            newBounds.append(got)
+        }
+        return ObjectSpliceOutcome(data: updated, newBounds: newBounds)
+    }
+
     /// Swaps the image behind an Image XObject `Do` for a new file. The object
     /// keeps its placement; a new XObject is written and the operator renamed.
     public func splicingReplaceImage(originalData: Data, pageIndex: Int, objectIndex: Int, imageData: Data) throws -> ObjectSpliceOutcome? {

@@ -38,6 +38,7 @@ geometry, with CoreText for font matching.
   reordering (Arabic, Hebrew, the Indic scripts) — the app says so on hover.
 - **Pages:** the Page menu (or right-click a thumbnail) rotates (⌘[ / ⌘]), reorders
   (⌥⌘↑ / ⌥⌘↓), inserts a blank page and deletes — all as incremental updates.
+- **Order:** ⇧⌘] brings the selection to the front, ⇧⌘[ sends it to the back.
 - **⌘D duplicates** the selection (objects or text blocks); Help › Editing Guide lists every gesture and key.
 - Every change is one undo step; saving writes the updated bytes as they are.
 

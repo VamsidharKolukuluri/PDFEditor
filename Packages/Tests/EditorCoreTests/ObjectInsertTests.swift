@@ -110,3 +110,44 @@ struct ObjectInsertTests {
         #expect(after.images.count == model.images.count)
     }
 }
+
+/// Bring to front / send to back.
+@Suite(.serialized)
+struct ZOrderTests {
+    @Test
+    func imageMovesToFrontAndBack() async throws {
+        let data = FixturePDF.invoice()
+        let (_, model) = try await modelPage(data)
+        let image = try #require(model.images.first)
+        let count = try await PDFiumActor.run { () -> Int in
+            let doc = try PDFiumDocument(data: data); defer { doc.close() }
+            return doc.pageObjectCount(at: 0)
+        }
+        #expect(image.objectIndex < count - 1, "the image is already in front")
+
+        let front = try await PDFiumActor.run { () -> PDFiumDocument.ObjectSpliceOutcome? in
+            let doc = try PDFiumDocument(data: data); defer { doc.close() }
+            return try doc.splicingZOrder(originalData: data, pageIndex: 0, objectIndices: [image.objectIndex], toFront: true)
+        }
+        let reason = await PDFiumDocument.lastSpliceDecline ?? "-"
+        let frontResult = try #require(front, Comment(rawValue: reason))
+        #expect(frontResult.data.starts(with: data))
+        let (_, afterFront) = try await modelPage(frontResult.data)
+        let movedImage = try #require(afterFront.images.first)
+        #expect(movedImage.objectIndex == count - 1, "image is at \(movedImage.objectIndex) of \(count)")
+        #expect(abs(movedImage.bounds.minX - image.bounds.minX) < 0.5 && abs(movedImage.bounds.minY - image.bounds.minY) < 0.5)
+        #expect(afterFront.units.count == model.units.count)
+
+        let back = try await PDFiumActor.run { () -> PDFiumDocument.ObjectSpliceOutcome? in
+            let doc = try PDFiumDocument(data: frontResult.data); defer { doc.close() }
+            return try doc.splicingZOrder(originalData: frontResult.data, pageIndex: 0, objectIndices: [movedImage.objectIndex], toFront: false)
+        }
+        let backReason = await PDFiumDocument.lastSpliceDecline ?? "-"
+        let backResult = try #require(back, Comment(rawValue: backReason))
+        let (_, afterBack) = try await modelPage(backResult.data)
+        let backImage = try #require(afterBack.images.first)
+        #expect(backImage.objectIndex == 0, "image is at \(backImage.objectIndex)")
+        #expect(abs(backImage.bounds.minX - image.bounds.minX) < 0.5)
+        #expect(afterBack.units.count == model.units.count)
+    }
+}
