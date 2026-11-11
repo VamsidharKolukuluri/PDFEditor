@@ -226,4 +226,60 @@ struct PathSpliceTests {
         #expect(shifted.segments.map(\.op) == ["re"])
         #expect(shifted.segments[0].coords == [20, 10, 90, 50])
     }
+
+    @Test
+    func verticesCanBeAddedAndRemoved() {
+        let g = PathGeometry(segments: [.init(op: "m", coords: [0, 0]), .init(op: "l", coords: [100, 0]), .init(op: "l", coords: [100, 50]), .init(op: "h", coords: [])])
+        let added = try! #require(g.inserting(after: 1, x: 120, y: 25))
+        #expect(added.segments.map(\.op) == ["m", "l", "l", "l", "h"])
+        #expect(added.segments[2].coords == [120, 25])
+        let removed = try! #require(added.removing(2))
+        #expect(removed.segments.map(\.coords) == g.segments.map(\.coords))
+        let startRemoved = try! #require(g.removing(0))
+        #expect(startRemoved.segments.first?.op == "m" && startRemoved.segments.first?.coords == [100, 0])
+        // A rectangle grows a fifth corner as a polygon.
+        let rect = PathGeometry(segments: [.init(op: "re", coords: [10, 10, 40, 20])])
+        let pentagon = try! #require(rect.inserting(after: 1, x: 60, y: 20))
+        #expect(pentagon.points.filter { $0.role == .anchor }.count == 5)
+        // Curves split at the midpoint keeping the end anchor.
+        let curve = PathGeometry(segments: [.init(op: "m", coords: [0, 0]), .init(op: "c", coords: [0, 50, 100, 50, 100, 0])])
+        let split = try! #require(curve.inserting(after: 0, x: 50, y: 40))
+        #expect(split.segments.map(\.op) == ["m", "c", "c"] && split.segments[2].coords.suffix(2) == [100, 0])
+    }
+
+    @Test
+    func tableGainsAndLosesAVertexLosslessly() async throws {
+        let data = FixturePDF.invoice()
+        let (_, model) = try await modelPage(data)
+        let table = try #require(model.shapes.max { $0.bounds.width * $0.bounds.height < $1.bounds.width * $1.bounds.height })
+        let index = table.parts[0].objectIndex
+        let points = try #require(try await PDFiumActor.run { () -> [PDFiumDocument.PathPoint]? in
+            let doc = try PDFiumDocument(data: data); defer { doc.close() }
+            return try doc.pathPoints(originalData: data, pageIndex: 0, objectIndex: index)
+        })
+        let anchor = try #require(points.first { !$0.isControl })
+        let added = try #require(try await PDFiumActor.run { () -> PDFiumDocument.ObjectSpliceOutcome? in
+            let doc = try PDFiumDocument(data: data); defer { doc.close() }
+            return try doc.splicingPathEdit(originalData: data, pageIndex: 0, objectIndex: index, edit: .insert(afterPoint: anchor.index, x: anchor.x + 5, y: anchor.y - 5))
+        })
+        let after = try #require(try await PDFiumActor.run { () -> [PDFiumDocument.PathPoint]? in
+            let doc = try PDFiumDocument(data: added.data); defer { doc.close() }
+            return try doc.pathPoints(originalData: added.data, pageIndex: 0, objectIndex: index)
+        })
+        #expect(after.count == points.count + 1)
+        let removed = try #require(try await PDFiumActor.run { () -> PDFiumDocument.ObjectSpliceOutcome? in
+            let doc = try PDFiumDocument(data: added.data); defer { doc.close() }
+            return try doc.splicingPathEdit(originalData: added.data, pageIndex: 0, objectIndex: index, edit: .remove(point: anchor.index + 1))
+        })
+        let back = try #require(try await PDFiumActor.run { () -> [PDFiumDocument.PathPoint]? in
+            let doc = try PDFiumDocument(data: removed.data); defer { doc.close() }
+            return try doc.pathPoints(originalData: removed.data, pageIndex: 0, objectIndex: index)
+        })
+        #expect(back.count == points.count)
+        // Text never moved through any of it.
+        let before = try await modelPage(data).raw.chars.filter { !$0.isGenerated }
+        let now = try await modelPage(removed.data).raw.chars.filter { !$0.isGenerated }
+        #expect(before.count == now.count)
+        for (b, a) in zip(before, now) { #expect(abs(b.originX - a.originX) < 0.01 && abs(b.originY - a.originY) < 0.01) }
+    }
 }

@@ -4,7 +4,7 @@
 
 ### Engine (`Scripts/test-packages.sh`)
 
-99 tests (several parameterized) passing, zero warnings, Swift 6 strict
+104 tests (several parameterized) passing, zero warnings, Swift 6 strict
 concurrency. Repeated full runs are stable.
 
 | Brief test | What is checked | Status |
@@ -31,6 +31,8 @@ concurrency. Repeated full runs are stable.
 | Paths (M9/M10) | Path points come back in page space; moving an interior column rule by 25 pt moves only that rule's points, other rules and all text exact; a rectangle corner edit becomes a polygon while a consistent edge move stays `re` | ✅ |
 | Encryption | A password-protected file (as CoreGraphics writes it) parses with the password, refuses a wrong one, splices a text edit, and the result still needs the password and shows the new text | ✅ |
 | Insert / replace | New rectangle + line land on top with the right style; inserted text uses an embedded Georgia subset and is editable losslessly afterwards; JPEG passes through, PNG becomes Flate RGB + SMask; replacing an image keeps its frame and pixel size changes | ✅ |
+| Robustness sweep | Every object × {move, delete, restyle} and every unit edit across the fixture; declines only for text objects (object splicer) and image restyles; classic xref, xref-stream and standard-14 font files splice | ✅ |
+| Vertices | Add after an anchor / split a curve / grow a rectangle into a polygon; remove including the start point; a table gains and loses a vertex with all text exact | ✅ |
 | PDFSyntax | Lexer/parser, Flate round trip, PNG predictor, ASCII filters, pages + content via xref table and xref stream (object streams), broken-xref reconstruction, incremental update on both xref styles | ✅ |
 | Consecutive cells | Editing R3C1, R3C2, R3C3 one after another all apply (PDFium's generated trailing space is not a coverage failure) | ✅ |
 | Fidelity | Header band colour and coloured text survive an edit | ✅ |

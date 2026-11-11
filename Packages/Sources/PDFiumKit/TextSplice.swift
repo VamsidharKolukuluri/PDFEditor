@@ -236,6 +236,13 @@ extension PDFiumDocument {
             unicodeByObject[ptrID(obj), default: []].append(FPDFText_GetUnicode(textPage, i32))
         }
         var result: [UInt32: [UInt8]] = [:]
+        // A non-embedded simple font (the standard 14, or a system font the viewer
+        // supplies) has every ASCII glyph, and Standard/WinAnsi/MacRoman all agree
+        // on 0x20–0x7E except the two quote marks — so those codes are known
+        // without having been drawn.
+        if codeWidth == 1, FPDFFont_GetIsEmbedded(font) == 0 {
+            for code in UInt32(0x20)...UInt32(0x7E) where code != 0x27 && code != 0x60 { result[code] = [UInt8(code)] }
+        }
         for (index, object) in objects.enumerated() where object.kind == .text {
             guard let obj = FPDFPage_GetObject(page, Int32(index)), FPDFTextObj_GetFont(obj) == font else { continue }
             let op = operations[object.operationIndex]
@@ -249,7 +256,7 @@ extension PDFiumDocument {
             let codes = stride(from: 0, to: stringBytes.count, by: codeWidth).map { Array(stringBytes[$0..<$0 + codeWidth]) }
             let unicode = unicodeByObject[ptrID(obj)] ?? []
             guard unicode.count == codes.count else { continue } // ligatures or dropped glyphs: don't learn from it
-            for (code, u) in zip(codes, unicode) where result[u] == nil { result[u] = code }
+            for (code, u) in zip(codes, unicode) where result[u] == nil || (u >= 0x20 && u <= 0x7E && result[u] == [UInt8(u)]) { result[u] = code }
         }
         return result
     }

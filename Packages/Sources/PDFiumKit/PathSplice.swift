@@ -94,6 +94,57 @@ extension PDFiumDocument {
         return ObjectSpliceOutcome(data: updated, newBounds: newBounds)
     }
 
+    public enum PathEdit: Sendable, Equatable {
+        case remove(point: Int)
+        /// New vertex after `point`, at page-space (x, y).
+        case insert(afterPoint: Int, x: Double, y: Double)
+    }
+
+    /// Adds or removes a vertex of a path object.
+    public func splicingPathEdit(originalData: Data, pageIndex: Int, objectIndex: Int, edit: PathEdit) throws -> ObjectSpliceOutcome? {
+        guard let ctx = try spliceContext(originalData: originalData, pageIndex: pageIndex) else { return nil }
+        guard let page = FPDF_LoadPage(rawHandle, Int32(pageIndex)) else { throw PDFiumError.pageLoadFailed }
+        defer { FPDF_ClosePage(page) }
+        guard objectsMatchPDFium(ctx.walker.objects, page: page), objectIndex < ctx.walker.objects.count else { return declinePath() }
+        let object = ctx.walker.objects[objectIndex]
+        guard object.kind == .path, !object.clipped, let inverse = object.ctm.inverted,
+              let geometry = PathGeometry.parse(ctx.operations[object.startOperationIndex..<object.operationIndex]) else { return declinePath() }
+        let edited: PathGeometry?
+        switch edit {
+        case .remove(let point): edited = geometry.removing(point)
+        case .insert(let after, let x, let y):
+            let u = inverse.apply(x: x, y: y)
+            edited = geometry.inserting(after: after, x: u.x, y: u.y)
+        }
+        guard let edited else { return declinePath() }
+        let start = ctx.operations[object.startOperationIndex].range.lowerBound
+        let end = ctx.operations[object.operationIndex].range.lowerBound
+        guard let updated = try ctx.applying([(start..<end, edited.operatorText)]) else { return declinePath() }
+        // Verify: same object count, other objects unchanged, this one still a path.
+        let reloaded = try PDFiumDocument(data: updated, password: openPassword)
+        defer { reloaded.close() }
+        guard let newPage = FPDF_LoadPage(reloaded.rawHandle, Int32(pageIndex)) else { return declinePath() }
+        defer { FPDF_ClosePage(newPage) }
+        let count = Int(FPDFPage_CountObjects(page))
+        guard Int(FPDFPage_CountObjects(newPage)) == count else { return declinePath() }
+        var bounds: PageRect?
+        for i in 0..<count {
+            guard let old = FPDFPage_GetObject(page, Int32(i)), let new = FPDFPage_GetObject(newPage, Int32(i)) else { return declinePath() }
+            var l: Float = 0, b: Float = 0, r: Float = 0, t: Float = 0
+            FPDFPageObj_GetBounds(new, &l, &b, &r, &t)
+            let got = PageRect(minX: Double(l), minY: Double(b), maxX: Double(r), maxY: Double(t))
+            if i == objectIndex {
+                guard FPDFPageObj_GetType(new) == FPDF_PAGEOBJ_PATH else { return declinePath() }
+                bounds = got
+            } else {
+                var ol: Float = 0, ob: Float = 0, or: Float = 0, ot: Float = 0
+                FPDFPageObj_GetBounds(old, &ol, &ob, &or, &ot)
+                guard Self.close(got, PageRect(minX: Double(ol), minY: Double(ob), maxX: Double(or), maxY: Double(ot)), tolerance: 0.05) else { return declinePath() }
+            }
+        }
+        return ObjectSpliceOutcome(data: updated, newBounds: bounds.map { [$0] } ?? [])
+    }
+
     /// Moves every point of the given paths that lies on a vertical (`x`) or
     /// horizontal (`y`) line — a table rule — by `delta`. Returns nil when no
     /// point is on the line.

@@ -294,6 +294,17 @@ app: Insert › Text / Rectangle / Line / Image… arms a tool; the next click (
 drag, for a size) places it, selects it, and it's immediately editable like any
 other object; the style panel offers Replace Image… for a selected image.
 
+**Closing the gaps (2026-11-11, morning):** row rules move the cells below
+them (mirror of columns); vertices can be added (⌥-click an edge, Bézier
+curves split at their midpoint) and removed (pick, Delete) — `PathGeometry
+.inserting/.removing`, `splicingPathEdit`; translucent colours no longer
+regenerate: a `/PDFEdGS<n>` ExtGState with `ca`/`CA` carries the alpha for both
+text restyles and shape restyles; non-embedded simple fonts (the standard 14)
+are known to cover ASCII without having drawn it. A robustness sweep drives
+every splicer over every object and unit of the fixtures and over classic,
+xref-stream and PDFium-written files: each call must apply with verification or
+decline cleanly, and declines are only allowed where they are by design.
+
 Milestones: M7 content-stream splicer (text first, drop FidelityGuard
 re-pinning); M8 object selection, move and resize for images and vector paths
 (matrix edits), with handles; M9 path editing (segments/points, stroke/fill);

@@ -665,6 +665,8 @@ struct PDFCanvasView: NSViewRepresentable {
         private(set) var selectionPoints: [Int: [PDFiumDocument.PathPoint]] = [:]
         /// Vertex editing (double-click a shape) shows and drags individual points.
         private(set) var pointEditing = false
+        /// The vertex picked in point editing (Delete removes it).
+        private(set) var selectedVertex: (objectIndex: Int, index: Int)?
         /// The rule under the pointer: vertical?, position (page), span (page).
         private(set) var hoverRule: (vertical: Bool, position: Double, from: Double, to: Double, pageIndex: Int)?
 
@@ -751,6 +753,37 @@ struct PDFCanvasView: NSViewRepresentable {
             return nil
         }
 
+        /// The straight edge (between consecutive anchors of one object) within 5 px.
+        private func nearestEdge(toDocumentPoint p: CGPoint, layout: (index: Int, frame: CGRect, pageHeight: Double)) -> (objectIndex: Int, afterPoint: Int)? {
+            let zoom = currentZoom
+            var best: (Int, Int)?
+            var bestDistance = 5.0
+            for (objectIndex, points) in selectionPoints {
+                let anchors = points.filter { !$0.isControl }
+                guard anchors.count >= 2 else { continue }
+                for (a, b) in zip(anchors, anchors.dropFirst() + [anchors[0]]) {
+                    let da = documentPoint(fromPage: (a.x, a.y), layout: layout, zoom: zoom), db = documentPoint(fromPage: (b.x, b.y), layout: layout, zoom: zoom)
+                    let vx = db.x - da.x, vy = db.y - da.y
+                    let len2 = max(vx * vx + vy * vy, 0.0001)
+                    let t = max(0, min(1, ((p.x - da.x) * vx + (p.y - da.y) * vy) / len2))
+                    let d = hypot(da.x + t * vx - p.x, da.y + t * vy - p.y)
+                    if d < bestDistance { bestDistance = d; best = (objectIndex, a.index) }
+                }
+            }
+            return best.map { (objectIndex: $0.0, afterPoint: $0.1) }
+        }
+
+        /// Removes the picked vertex (Delete in point editing).
+        func deleteSelectedVertex() -> Bool {
+            guard pointEditing, let v = selectedVertex, let sel = selection else { return false }
+            selectedVertex = nil
+            pendingReselect = (sel.pageIndex, sel.bounds)
+            let keep = pointEditing
+            onArrange?(PDFDocumentSession.ArrangeRequest(pageIndex: sel.pageIndex, target: .pathEdit(objectIndex: v.objectIndex, edit: .remove(point: v.index))))
+            pointEditing = keep
+            return true
+        }
+
         func pagePoint(fromDocumentPoint p: CGPoint, layout: (index: Int, frame: CGRect, pageHeight: Double)) -> (x: Double, y: Double) {
             let zoom = currentZoom
             return (Double((p.x - layout.frame.minX) / zoom), layout.pageHeight - Double((p.y - layout.frame.minY) / zoom))
@@ -764,6 +797,7 @@ struct PDFCanvasView: NSViewRepresentable {
         func arrangeDoubleClick(atDocumentPoint p: CGPoint) {
             guard let sel = selection, sel.kind == .shape, let rect = selectionDocumentRect(), rect.insetBy(dx: -4, dy: -4).contains(p) else { return }
             pointEditing.toggle()
+            selectedVertex = nil
             inspectOverlay?.needsDisplay = true
         }
 
@@ -872,9 +906,22 @@ struct PDFCanvasView: NSViewRepresentable {
                 return
             }
             if let v = vertex(atDocumentPoint: p), let rect = selectionDocumentRect() {
+                selectedVertex = v
                 arrangeDrag = ArrangeDrag(mode: .point(objectIndex: v.objectIndex, index: v.index), start: p, original: rect, current: rect, uniform: false)
+                inspectOverlay?.needsDisplay = true
                 return
             }
+            if pointEditing, modifiers.contains(.option), let sel = selection, let layout = pageLayout().first(where: { $0.index == sel.pageIndex }),
+               let edge = nearestEdge(toDocumentPoint: p, layout: layout) {
+                // ⌥-click on an edge adds a vertex there.
+                let page = pagePoint(fromDocumentPoint: p, layout: layout)
+                pendingReselect = (sel.pageIndex, sel.bounds)
+                let keep = pointEditing
+                onArrange?(PDFDocumentSession.ArrangeRequest(pageIndex: sel.pageIndex, target: .pathEdit(objectIndex: edge.objectIndex, edit: .insert(afterPoint: edge.afterPoint, x: page.x, y: page.y))))
+                pointEditing = keep
+                return
+            }
+            if pointEditing { selectedVertex = nil; inspectOverlay?.needsDisplay = true }
             if let r = rule(atDocumentPoint: p), let rect = selectionDocumentRect() {
                 arrangeDrag = ArrangeDrag(mode: .rule(vertical: r.vertical, position: r.position), start: p, original: rect, current: rect, uniform: false)
                 return
@@ -1522,7 +1569,9 @@ final class PageStackView: NSView {
            event.modifierFlags.intersection([.command, .control, .option]).isEmpty {
             let step: Double = event.modifierFlags.contains(.shift) ? 10 : 1
             switch event.keyCode {
-            case 51, 117: coordinator.deleteSelection(); return          // delete, forward delete
+            case 51, 117:                                                  // delete, forward delete
+                if !coordinator.deleteSelectedVertex() { coordinator.deleteSelection() }
+                return
             case 53: coordinator.clearSelection(); return                 // escape
             case 123: coordinator.nudgeSelection(dx: -step, dy: 0); return
             case 124: coordinator.nudgeSelection(dx: step, dy: 0); return
@@ -1669,12 +1718,13 @@ final class InspectOverlayView: NSView {
                 }
                 // Vertex handles while point editing.
                 if coordinator.pointEditing {
-                    for (_, points) in coordinator.selectionPoints {
+                    for (objectIndex, points) in coordinator.selectionPoints {
                         for pt in points {
                             let c = coordinator.documentPoint(fromPage: (pt.x, pt.y), layout: layout, zoom: zoom)
-                            let size: CGFloat = pt.isControl ? 5 : 7
+                            let picked = coordinator.selectedVertex.map { $0.objectIndex == objectIndex && $0.index == pt.index } ?? false
+                            let size: CGFloat = pt.isControl ? 5 : (picked ? 9 : 7)
                             let dot = NSBezierPath(ovalIn: CGRect(x: c.x - size / 2, y: c.y - size / 2, width: size, height: size))
-                            (pt.isControl ? NSColor.systemOrange : NSColor.white).setFill(); dot.fill()
+                            (pt.isControl ? NSColor.systemOrange : (picked ? NSColor.controlAccentColor : NSColor.white)).setFill(); dot.fill()
                             NSColor.controlAccentColor.setStroke(); dot.lineWidth = 1; dot.stroke()
                         }
                     }

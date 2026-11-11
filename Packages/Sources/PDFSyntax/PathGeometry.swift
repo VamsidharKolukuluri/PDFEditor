@@ -106,6 +106,77 @@ public struct PathGeometry: Equatable, Sendable {
         return result
     }
 
+    /// Removes a grab point. A rectangle corner removal turns the `re` into a
+    /// polygon first. Removing a `m` makes the following segment the new start;
+    /// removing a curve's anchor drops that curve. Control points can't be removed.
+    public func removing(_ index: Int) -> PathGeometry? {
+        let pts = points
+        guard index < pts.count, pts[index].role == .anchor else { return nil }
+        var g = self
+        let p = pts[index]
+        if g.segments[p.segment].op == "re" {
+            // Polygon with that corner dropped.
+            let s = g.segments[p.segment]
+            let x = s.coords[0], y = s.coords[1], w = s.coords[2], h = s.coords[3]
+            var corners = [(x, y), (x + w, y), (x + w, y + h), (x, y + h)]
+            corners.remove(at: p.offset)
+            var replacement = [Segment(op: "m", coords: [corners[0].0, corners[0].1])]
+            for c in corners.dropFirst() { replacement.append(Segment(op: "l", coords: [c.0, c.1])) }
+            replacement.append(Segment(op: "h", coords: []))
+            g.segments.replaceSubrange(p.segment...p.segment, with: replacement)
+            return g
+        }
+        switch g.segments[p.segment].op {
+        case "m":
+            // The next drawing segment starts the subpath instead.
+            let next = p.segment + 1
+            guard next < g.segments.count, g.segments[next].op != "h", g.segments[next].op != "m" else { return nil }
+            let n = g.segments[next]
+            g.segments[next] = Segment(op: "m", coords: Array(n.coords.suffix(2)))
+            g.segments.remove(at: p.segment)
+        default:
+            g.segments.remove(at: p.segment)
+        }
+        // Drop a subpath left with only a move (and its close).
+        return g.segments.contains(where: { ["l", "c", "v", "y", "re"].contains($0.op) }) ? g : nil
+    }
+
+    /// Inserts a vertex after grab point `index` (an anchor) at user-space (x, y):
+    /// a new line segment, or a split of the following curve. Rectangles become
+    /// polygons first.
+    public func inserting(after index: Int, x: Double, y: Double) -> PathGeometry? {
+        let pts = points
+        guard index < pts.count, pts[index].role == .anchor else { return nil }
+        var g = self
+        let p = pts[index]
+        if g.segments[p.segment].op == "re" {
+            let s = g.segments[p.segment]
+            let rx = s.coords[0], ry = s.coords[1], w = s.coords[2], h = s.coords[3]
+            var corners = [(rx, ry), (rx + w, ry), (rx + w, ry + h), (rx, ry + h)]
+            corners.insert((x, y), at: p.offset + 1)
+            var replacement = [Segment(op: "m", coords: [corners[0].0, corners[0].1])]
+            for c in corners.dropFirst() { replacement.append(Segment(op: "l", coords: [c.0, c.1])) }
+            replacement.append(Segment(op: "h", coords: []))
+            g.segments.replaceSubrange(p.segment...p.segment, with: replacement)
+            return g
+        }
+        let next = p.segment + 1
+        if next < g.segments.count, g.segments[next].op == "c" {
+            // Split the Bézier at its midpoint, then move the new anchor to (x, y).
+            let c = g.segments[next].coords
+            let p0 = (pts[index].x, pts[index].y), p1 = (c[0], c[1]), p2 = (c[2], c[3]), p3 = (c[4], c[5])
+            func mid(_ a: (Double, Double), _ b: (Double, Double)) -> (Double, Double) { ((a.0 + b.0) / 2, (a.1 + b.1) / 2) }
+            let p01 = mid(p0, p1), p12 = mid(p1, p2), p23 = mid(p2, p3)
+            let p012 = mid(p01, p12), p123 = mid(p12, p23)
+            let first = Segment(op: "c", coords: [p01.0, p01.1, p012.0, p012.1, x, y])
+            let second = Segment(op: "c", coords: [p123.0, p123.1, p23.0, p23.1, p3.0, p3.1])
+            g.segments.replaceSubrange(next...next, with: [first, second])
+            return g
+        }
+        g.segments.insert(Segment(op: "l", coords: [x, y]), at: next)
+        return g
+    }
+
     /// The operators, ready to splice back in front of the painting operator.
     public var operatorText: String {
         segments.map { s in

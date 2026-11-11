@@ -58,6 +58,14 @@ extension PDFiumDocument {
         defer { FPDF_ClosePage(page) }
         guard objectsMatchPDFium(walker.objects, page: page) else { return declineObjects() }
 
+        // A translucent restyle colour needs an ExtGState resource (one for all edits).
+        var update = try IncrementalUpdate(file: file)
+        var alphaName: String?
+        let alpha = min(restyle.fill?.a ?? 1, restyle.stroke?.a ?? 1)
+        if alpha < 0.999 {
+            let ref = update.add(Self.alphaState(alpha))
+            alphaName = addResources(fonts: [], xobjects: [], extGStates: [ref], page: pdfPage, file: file, update: &update).extGStates.first
+        }
         // Original bounds (for verification) and per-object edits.
         var edits: [(range: Range<Int>, text: String)] = []
         var expected: [(index: Int, bounds: PageRect?)] = []
@@ -88,6 +96,7 @@ extension PDFiumDocument {
                 prefix += "\(m.pdfOperands) cm "
             }
             var painting = String(decoding: bytes[endOp.range], as: UTF8.self)
+            if let alphaName, object.kind == .path, !restyle.isEmpty { prefix += "/\(alphaName) gs " }
             if object.kind == .path, !restyle.isEmpty {
                 if let f = restyle.fill {
                     prefix += "\(Serializer.formatReal(f.r)) \(Serializer.formatReal(f.g)) \(Serializer.formatReal(f.b)) rg "
@@ -119,7 +128,6 @@ extension PDFiumDocument {
             data.replaceSubrange(lo..<hi, with: Array(edit.text.utf8))
             modified[spanIndex] = data
         }
-        var update = try IncrementalUpdate(file: file)
         for (spanIndex, data) in modified {
             var dict = (try file.fetch(spans[spanIndex].ref)).dictValue ?? [:]
             dict["Filter"] = .name("FlateDecode")
@@ -164,6 +172,13 @@ extension PDFiumDocument {
     }
 
     // MARK: - Helpers
+
+    /// Number of page objects on a page (for tests and diagnostics).
+    public func pageObjectCount(at index: Int) -> Int {
+        guard let page = FPDF_LoadPage(rawHandle, Int32(index)) else { return 0 }
+        defer { FPDF_ClosePage(page) }
+        return Int(FPDFPage_CountObjects(page))
+    }
 
     private func declineObjects(_ line: Int = #line) -> ObjectSpliceOutcome? {
         Self.lastSpliceDecline = "ObjectSplice.swift:\(line)"

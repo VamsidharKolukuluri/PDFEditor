@@ -163,12 +163,21 @@ extension PDFiumDocument {
 
     // MARK: - Resources
 
-    /// Registers fonts and XObjects on the page in one go; returns their names.
-    func addResources(fonts: [ObjectRef], xobjects: [ObjectRef], page: PDFFile.Page, file: PDFFile,
-                      update: inout IncrementalUpdate) -> (fonts: [String], xobjects: [String]) {
-        guard !fonts.isEmpty || !xobjects.isEmpty else { return ([], []) }
+    /// Registers fonts, XObjects and ExtGStates on the page in one go; returns their names.
+    func addResources(fonts: [ObjectRef], xobjects: [ObjectRef], extGStates: [ObjectRef] = [], page: PDFFile.Page, file: PDFFile,
+                      update: inout IncrementalUpdate) -> (fonts: [String], xobjects: [String], extGStates: [String]) {
+        guard !fonts.isEmpty || !xobjects.isEmpty || !extGStates.isEmpty else { return ([], [], []) }
         var resources = page.resources
-        var fontNames: [String] = [], xobjectNames: [String] = []
+        var fontNames: [String] = [], xobjectNames: [String] = [], gsNames: [String] = []
+        if !extGStates.isEmpty {
+            var dict = file.resolve(resources["ExtGState"] ?? .null).dictValue ?? [:]
+            var n = 1
+            for ref in extGStates {
+                while dict["PDFEdGS\(n)"] != nil { n += 1 }
+                dict["PDFEdGS\(n)"] = .reference(ref); gsNames.append("PDFEdGS\(n)"); n += 1
+            }
+            resources["ExtGState"] = .dictionary(dict)
+        }
         if !fonts.isEmpty {
             var dict = file.resolve(resources["Font"] ?? .null).dictValue ?? [:]
             var n = 1
@@ -194,7 +203,12 @@ extension PDFiumDocument {
             pageDict["Resources"] = .dictionary(resources)
             update.replace(page.ref, with: .dictionary(pageDict))
         }
-        return (fontNames, xobjectNames)
+        return (fontNames, xobjectNames, gsNames)
+    }
+
+    /// An ExtGState setting fill and stroke alpha.
+    nonisolated static func alphaState(_ alpha: Double) -> PDFObject {
+        .dictionary(["Type": .name("ExtGState"), "ca": .real(alpha), "CA": .real(alpha)])
     }
 
     /// Writes an image file as an Image XObject. JPEG (RGB/Gray) is embedded as

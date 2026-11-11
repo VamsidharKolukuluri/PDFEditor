@@ -151,6 +151,8 @@ final class PDFDocumentSession {
             case points(objectIndex: Int, moves: [Int: (x: Double, y: Double)])
             /// A new picture behind an existing image, keeping its frame.
             case replaceImage(objectIndex: Int, imageData: Data)
+            /// Add or remove a vertex of a path.
+            case pathEdit(objectIndex: Int, edit: PDFiumDocument.PathEdit)
         }
         let pageIndex: Int
         let target: Target
@@ -162,6 +164,7 @@ final class PDFDocumentSession {
             if case .rule(_, let vertical, _, _) = target { return vertical ? String(localized: "Resize Column") : String(localized: "Resize Row") }
             if case .points = target { return String(localized: "Reshape") }
             if case .replaceImage = target { return String(localized: "Replace Image") }
+            if case .pathEdit(_, let edit) = target { if case .remove = edit { return String(localized: "Remove Point") } else { return String(localized: "Add Point") } }
             if delete { return String(localized: "Delete") }
             if restyle != nil { return String(localized: "Restyle Shape") }
             if let t = transform, abs(t.a - 1) < 1e-6, abs(t.d - 1) < 1e-6 { return String(localized: "Move") }
@@ -246,11 +249,12 @@ final class PDFDocumentSession {
                 return try doc.splicingRule(originalData: data, pageIndex: request.pageIndex, objectIndices: indices, vertical: vertical, at: at, delta: delta)
             }
             guard let outcome else { return .failed(String(localized: "This line can’t be moved losslessly.")) }
-            guard vertical else { return .applied(outcome.data) }
-            // Column resize: the cells immediately right of the rule move with it,
-            // each as its own lossless update chained onto the last.
+            // Column resize: the cells immediately right of the rule move with it;
+            // row resize: the cells immediately below. Each is its own lossless
+            // update chained onto the last.
             var bytes = outcome.data
-            for unit in await cellsRight(ofRule: at, objectIndices: indices, pageIndex: request.pageIndex) {
+            let cells = await adjacentCells(ofRule: at, vertical: vertical, objectIndices: indices, pageIndex: request.pageIndex)
+            for unit in cells {
                 let bounds = PDFiumDocument.PageRect(minX: unit.bounds.minX, minY: unit.bounds.minY, maxX: unit.bounds.maxX, maxY: unit.bounds.maxY)
                 let alignment: PDFiumDocument.UnitAlignment = switch unit.alignment {
                 case .left: .left
@@ -265,11 +269,19 @@ final class PDFDocumentSession {
                     return try doc.splicingUnit(originalData: current, pageIndex: request.pageIndex, objectIndices: unit.objectIndices,
                                                 unitBounds: bounds, newText: unit.flowingText, alignment: alignment,
                                                 wrapsLines: unit.lines.count > 1, rewriteAll: true,
-                                                transform: Matrix(a: 1, b: 0, c: 0, d: 1, e: delta, f: 0))
+                                                transform: Matrix(a: 1, b: 0, c: 0, d: 1, e: vertical ? delta : 0, f: vertical ? 0 : delta))
                 }
                 if let moved, moved.coverageSatisfied { bytes = moved.data }
             }
             return .applied(bytes)
+        case .pathEdit(let objectIndex, let edit):
+            let outcome = try? await PDFiumActor.run { () -> PDFiumDocument.ObjectSpliceOutcome? in
+                let doc = try PDFiumDocument(data: data, password: password)
+                defer { doc.close() }
+                return try doc.splicingPathEdit(originalData: data, pageIndex: request.pageIndex, objectIndex: objectIndex, edit: edit)
+            }
+            guard let outcome else { return .failed(String(localized: "This shape can’t be reshaped losslessly.")) }
+            return .applied(outcome.data)
         case .replaceImage(let objectIndex, let imageData):
             let outcome = try? await PDFiumActor.run { () -> PDFiumDocument.ObjectSpliceOutcome? in
                 let doc = try PDFiumDocument(data: data, password: password)
@@ -309,20 +321,27 @@ final class PDFDocumentSession {
         }
     }
 
-    /// Text units in the column immediately right of a vertical table rule: inside
-    /// the rules' extent vertically, starting after `x` and before the next rule.
-    private func cellsRight(ofRule x: Double, objectIndices: [Int], pageIndex: Int) async -> [TextUnit] {
+    /// Text units in the cells adjacent to a table rule on the side that moves
+    /// with it: right of a vertical rule, below a horizontal one — inside the
+    /// table's extent and before the next parallel rule.
+    private func adjacentCells(ofRule position: Double, vertical: Bool, objectIndices: [Int], pageIndex: Int) async -> [TextUnit] {
         guard let model = await pageModel(index: pageIndex) else { return [] }
         var points: [PDFiumDocument.PathPoint] = []
         for index in objectIndices { points += await pathPoints(pageIndex: pageIndex, objectIndex: index) ?? [] }
         let anchors = points.filter { !$0.isControl }
-        guard let top = anchors.map(\.y).max(), let bottom = anchors.map(\.y).min() else { return [] }
-        // Vertical rules: x values shared by at least two points.
-        let xs = Dictionary(grouping: anchors, by: { Int(($0.x * 2).rounded()) }).filter { $0.value.count >= 2 }
-            .map { Double($0.key) / 2 }.sorted()
-        let nextRule = xs.first { $0 > x + 1 } ?? Double.infinity
-        return model.units.filter { unit in
-            unit.bounds.minX > x && unit.bounds.minX < nextRule && unit.bounds.minY >= bottom - 1 && unit.bounds.maxY <= top + 1
+        guard let top = anchors.map(\.y).max(), let bottom = anchors.map(\.y).min(),
+              let left = anchors.map(\.x).min(), let right = anchors.map(\.x).max() else { return [] }
+        // Parallel rules: coordinates shared by at least two points.
+        let coordinate: (PDFiumDocument.PathPoint) -> Double = { vertical ? $0.x : $0.y }
+        let grouped: [Int: [PDFiumDocument.PathPoint]] = Dictionary(grouping: anchors) { point -> Int in Int((coordinate(point) * 2).rounded()) }
+        let parallel: [Double] = grouped.filter { $0.value.count >= 2 }.map { Double($0.key) / 2 }.sorted()
+        if vertical {
+            let next = parallel.first { $0 > position + 1 } ?? Double.infinity
+            return model.units.filter { $0.bounds.minX > position && $0.bounds.minX < next && $0.bounds.minY >= bottom - 1 && $0.bounds.maxY <= top + 1 }
+        } else {
+            // Below: smaller y, down to the next rule under this one.
+            let next = parallel.last { $0 < position - 1 } ?? -Double.infinity
+            return model.units.filter { $0.bounds.maxY < position && $0.bounds.maxY > next && $0.bounds.minX >= left - 1 && $0.bounds.maxX <= right + 1 }
         }
     }
 

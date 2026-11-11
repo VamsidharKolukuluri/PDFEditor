@@ -32,7 +32,6 @@ extension PDFiumDocument {
                              embeddings: [String: EmbeddedFontPackage] = [:], preferEmbedding: Bool = false,
                              sizeScale: Double = 1, color: RawColor? = nil, rewriteAll: Bool = false,
                              transform: Matrix? = nil) throws -> UnitSpliceOutcome? {
-        if let color, color.a < 0.999 { return nil } // translucent text needs an ExtGState: regenerate instead
         // A page-space transform (move/resize of the whole unit) rewrites every
         // line; only uniform, unrotated scaling is drawn here.
         if let t = transform, abs(t.b) > 1e-9 || abs(t.c) > 1e-9 || abs(t.a - t.d) > 1e-6 || t.a <= 0 { return nil }
@@ -176,8 +175,13 @@ extension PDFiumDocument {
                 packageRefs[pkg.postScriptName] = PDFFontWriter.addFont(pkg, to: &update, tag: PDFFontWriter.subsetTag(for: pkg.program))
             }
         }
-        let packageNames = addFontResources(Array(packageRefs.keys).sorted().map { packageRefs[$0]! }, page: pdfPage, file: file, update: &update)
-        let resourceForPackage = Dictionary(uniqueKeysWithValues: zip(Array(packageRefs.keys).sorted(), packageNames))
+        // Translucent override colour: an ExtGState carries the alpha.
+        var alphaRefs: [ObjectRef] = []
+        if let color, color.a < 0.999 { alphaRefs.append(update.add(Self.alphaState(color.a))) }
+        let sortedPackages = Array(packageRefs.keys).sorted()
+        let names = addResources(fonts: sortedPackages.map { packageRefs[$0]! }, xobjects: [], extGStates: alphaRefs, page: pdfPage, file: file, update: &update)
+        let resourceForPackage = Dictionary(uniqueKeysWithValues: zip(sortedPackages, names.fonts))
+        let alphaName = names.extGStates.first
 
         // 3. The new text block, after the first removed object's ET.
         let representative: [Int: TextShowing] = {
@@ -192,6 +196,7 @@ extension PDFiumDocument {
             guard let inv = first.showing.ctm.inverted else { return decline() }
             block += "\(inv.pdfOperands) cm "
         }
+        if let alphaName { block += "/\(alphaName) gs " }
         block += "BT 0 Tc 0 Tw 100 Tz 0 Ts "
         var currentStyle = -1
         let placed: [PlacedPiece] = plan.pieces.map { piece in
