@@ -1,0 +1,540 @@
+import CoreGraphics
+import EditorCore
+import FontMatch
+import Foundation
+import os
+import Observation
+import PDFSyntax
+import PDFiumKit
+import SwiftUI
+
+/// Bridges the SwiftUI UI to the `@PDFiumActor` engine for one open document.
+///
+/// Holds the engine `PDFiumDocument` (which is `Sendable` because it is isolated
+/// to `PDFiumActor`) and exposes main-actor state the views observe. All PDFium
+/// work hops onto the actor via `PDFiumActor.run`.
+@MainActor
+@Observable
+final class PDFDocumentSession {
+    enum State: Equatable {
+        case empty
+        case needsPassword(wrongAttempt: Bool)
+        case ready
+        case failed(String)
+    }
+
+    private(set) var state: State = .empty
+    private(set) var pageCount: Int = 0
+    /// Increments each time the document is (re)opened, so the canvas can drop its
+    /// render caches after an edit, undo or revert.
+    private(set) var revision: Int = 0
+    /// Page sizes in PDF points, index-aligned to pages.
+    private(set) var pageSizes: [PointSize] = []
+    private(set) var hasSignatures: Bool = false
+    private(set) var isEncrypted: Bool = false
+
+    private var engineDoc: PDFiumDocument?
+    private var modelCache: [Int: PageModel] = [:]
+    /// The bytes the engine document was opened from (for the splicers).
+    private(set) var currentData: Data?
+
+    /// Opens (or re-opens) the document from raw bytes, optionally with a password.
+    func open(data: Data, password: String?) async {
+        guard !data.isEmpty else {
+            state = .empty
+            return
+        }
+        closeEngineDoc()
+        do {
+            let result = try await PDFiumActor.run { () -> (PDFiumDocument, Int, [PointSize], Bool, Bool) in
+                let doc = try PDFiumDocument(data: data, password: password)
+                let count = doc.pageCount
+                var sizes: [PointSize] = []
+                sizes.reserveCapacity(count)
+                for i in 0..<count {
+                    sizes.append(doc.pageSize(at: i))
+                }
+                return (doc, count, sizes, doc.hasDigitalSignatures(), doc.isEncrypted)
+            }
+            engineDoc = result.0
+            currentData = data
+            pageCount = result.1
+            pageSizes = result.2
+            hasSignatures = result.3
+            isEncrypted = result.4
+            openPassword = password
+            revision += 1
+            state = .ready
+        } catch PDFiumError.passwordRequired {
+            state = .needsPassword(wrongAttempt: false)
+        } catch PDFiumError.wrongPassword {
+            state = .needsPassword(wrongAttempt: true)
+        } catch {
+            state = .failed(Self.message(for: error))
+        }
+    }
+
+    /// Renders a page region with the given text objects hidden — the editing
+    /// backdrop, so the original text never shows under the editor.
+    func renderBackdrop(index: Int, hiding objectIndices: [Int], fullPixelWidth: Int, fullPixelHeight: Int,
+                        region: (x: Int, y: Int, width: Int, height: Int), scale: CGFloat) async -> CGImage? {
+        guard let doc = engineDoc, index >= 0, index < pageCount else { return nil }
+        let image = try? await PDFiumActor.run {
+            try doc.renderPageRegion(at: index, fullPixelWidth: fullPixelWidth, fullPixelHeight: fullPixelHeight,
+                                     regionX: region.x, regionY: region.y,
+                                     regionWidth: region.width, regionHeight: region.height,
+                                     scale: scale, hidingObjects: objectIndices)
+        }
+        return image?.cgImage
+    }
+
+    /// Renders one region (tile) of a page drawn at a full device-pixel size.
+    func renderTile(index: Int, fullPixelWidth: Int, fullPixelHeight: Int,
+                    region: (x: Int, y: Int, width: Int, height: Int), scale: CGFloat) async -> CGImage? {
+        guard let doc = engineDoc, index >= 0, index < pageCount else { return nil }
+        let image = try? await PDFiumActor.run {
+            try doc.renderPageRegion(at: index, fullPixelWidth: fullPixelWidth, fullPixelHeight: fullPixelHeight,
+                                     regionX: region.x, regionY: region.y,
+                                     regionWidth: region.width, regionHeight: region.height, scale: scale)
+        }
+        return image?.cgImage
+    }
+
+    /// Renders one page to a `CGImage` at an explicit device-pixel size.
+    func renderPage(index: Int, pixelWidth: Int, pixelHeight: Int, scale: CGFloat) async -> CGImage? {
+        guard let doc = engineDoc, index >= 0, index < pageCount else { return nil }
+        let image = try? await PDFiumActor.run {
+            try doc.renderPage(at: index, pixelWidth: pixelWidth, pixelHeight: pixelHeight, scale: scale)
+        }
+        return image?.cgImage
+    }
+
+    /// What the user asked to change: a unit on a page and its new text.
+    /// Style changes chosen in the editor's toolbar (nil = keep the document's).
+    struct EditStyle: Sendable, Equatable {
+        var family: String?
+        var sizeScale: Double?
+        var color: RawColor?
+        var alignment: UnitTextAlignment?
+        var isEmpty: Bool { family == nil && sizeScale == nil && color == nil && alignment == nil }
+    }
+
+    struct EditRequest: Sendable {
+        let pageIndex: Int
+        let unit: TextUnit
+        /// The new text. Paragraph lines are soft-wrapped, so this is flowing text
+        /// (lines joined by spaces); "\n" marks a hard line break.
+        let newText: String
+        var style = EditStyle()
+    }
+
+    enum EditResult: Sendable {
+        /// The edited bytes, plus a non-modal notice to show (growth/overlap).
+        case applied(Data, notice: String?)
+        /// No installed or embeddable font can draw the new characters.
+        case coverageUnavailable
+        /// The family the user picked can't be embedded (not installed as a static
+        /// TrueType face, or its licence forbids embedding).
+        case familyUnavailable(String)
+        case failed
+    }
+
+    /// An Arrange-mode change: move/resize (page-space transform), restyle or
+    /// delete of page objects or of a whole text block.
+    struct ArrangeRequest: Sendable {
+        enum Target: Sendable {
+            case objects([Int])
+            case unit(TextUnit)
+            /// A table rule (all path points on one vertical/horizontal line) moved by `delta`.
+            case rule(objectIndices: [Int], vertical: Bool, at: Double, delta: Double)
+            /// Individual path points moved to new page-space positions.
+            case points(objectIndex: Int, moves: [Int: (x: Double, y: Double)])
+            /// A new picture behind an existing image, keeping its frame.
+            case replaceImage(objectIndex: Int, imageData: Data)
+        }
+        let pageIndex: Int
+        let target: Target
+        var transform: Matrix?
+        var restyle: PDFiumDocument.ObjectRestyle?
+        var delete = false
+
+        var actionName: String {
+            if case .rule(_, let vertical, _, _) = target { return vertical ? String(localized: "Resize Column") : String(localized: "Resize Row") }
+            if case .points = target { return String(localized: "Reshape") }
+            if case .replaceImage = target { return String(localized: "Replace Image") }
+            if delete { return String(localized: "Delete") }
+            if restyle != nil { return String(localized: "Restyle Shape") }
+            if let t = transform, abs(t.a - 1) < 1e-6, abs(t.d - 1) < 1e-6 { return String(localized: "Move") }
+            return String(localized: "Resize")
+        }
+    }
+
+    enum ArrangeResult: Sendable {
+        case applied(Data)
+        case failed(String)
+    }
+
+    /// New content placed in Arrange mode.
+    struct InsertRequest: Sendable {
+        enum Kind: Sendable {
+            case text(String, x: Double, baseline: Double, size: Double, family: String)
+            case rectangle(PDFiumDocument.PageRect)
+            case line(x0: Double, y0: Double, x1: Double, y1: Double)
+            case image(Data, rect: PDFiumDocument.PageRect)
+        }
+        let pageIndex: Int
+        let kind: Kind
+        var actionName: String {
+            switch kind {
+            case .text: return String(localized: "Insert Text")
+            case .rectangle: return String(localized: "Insert Rectangle")
+            case .line: return String(localized: "Insert Line")
+            case .image: return String(localized: "Insert Image")
+            }
+        }
+    }
+
+    func applyInsert(data: Data, request: InsertRequest) async -> ArrangeResult {
+        let password = openPassword
+        let object: PDFiumDocument.NewObject
+        switch request.kind {
+        case .text(let text, let x, let baseline, let size, let family):
+            guard let face = FallbackFontProvider.embeddable(family: family, matching: family)
+                    ?? FallbackFontProvider.embeddable(forFontName: "Helvetica"),
+                  let package = EmbeddedFontBuilder.package(for: face, text: text) else {
+                return .failed(String(localized: "No embeddable font is available for the new text."))
+            }
+            object = .text(text, x: x, baseline: baseline, size: size, color: .black, font: package)
+        case .rectangle(let rect):
+            object = .rectangle(rect, fill: nil, stroke: .black, lineWidth: 1)
+        case .line(let x0, let y0, let x1, let y1):
+            object = .line(x0: x0, y0: y0, x1: x1, y1: y1, stroke: .black, lineWidth: 1)
+        case .image(let bytes, let rect):
+            object = .image(bytes, rect: rect)
+        }
+        let outcome = try? await PDFiumActor.run { () -> PDFiumDocument.ObjectSpliceOutcome? in
+            let doc = try PDFiumDocument(data: data, password: password)
+            defer { doc.close() }
+            return try doc.splicingInsert(originalData: data, pageIndex: request.pageIndex, object: object)
+        }
+        guard let outcome else { return .failed(String(localized: "The content couldn’t be added to this page.")) }
+        return .applied(outcome.data)
+    }
+
+    /// Applies an Arrange-mode change to a copy of `data` as an incremental
+    /// update. Nothing else in the file changes.
+    func applyArrange(data: Data, request: ArrangeRequest) async -> ArrangeResult {
+        let password = openPassword
+        switch request.target {
+        case .objects(let indices):
+            let outcome = try? await PDFiumActor.run { () -> PDFiumDocument.ObjectSpliceOutcome? in
+                let doc = try PDFiumDocument(data: data, password: password)
+                defer { doc.close() }
+                return try doc.splicingObjects(originalData: data, pageIndex: request.pageIndex, objectIndices: indices,
+                                               transform: request.transform, restyle: request.restyle ?? .init(), delete: request.delete)
+            }
+            guard let outcome else {
+                let reason = await PDFiumActor.run { PDFiumDocument.lastSpliceDecline ?? "" }
+                Logger(subsystem: "com.example.pdfeditor", category: "Edit").debug("arrange declined at \(reason, privacy: .public)")
+                return .failed(String(localized: "This object can’t be changed losslessly (it shares a clip or an unusual structure with other content)."))
+            }
+            return .applied(outcome.data)
+        case .rule(let indices, let vertical, let at, let delta):
+            let outcome = try? await PDFiumActor.run { () -> PDFiumDocument.ObjectSpliceOutcome? in
+                let doc = try PDFiumDocument(data: data, password: password)
+                defer { doc.close() }
+                return try doc.splicingRule(originalData: data, pageIndex: request.pageIndex, objectIndices: indices, vertical: vertical, at: at, delta: delta)
+            }
+            guard let outcome else { return .failed(String(localized: "This line can’t be moved losslessly.")) }
+            guard vertical else { return .applied(outcome.data) }
+            // Column resize: the cells immediately right of the rule move with it,
+            // each as its own lossless update chained onto the last.
+            var bytes = outcome.data
+            for unit in await cellsRight(ofRule: at, objectIndices: indices, pageIndex: request.pageIndex) {
+                let bounds = PDFiumDocument.PageRect(minX: unit.bounds.minX, minY: unit.bounds.minY, maxX: unit.bounds.maxX, maxY: unit.bounds.maxY)
+                let alignment: PDFiumDocument.UnitAlignment = switch unit.alignment {
+                case .left: .left
+                case .center: .center
+                case .right: .right
+                case .justify: .justify
+                }
+                let current = bytes
+                let moved = try? await PDFiumActor.run { () -> PDFiumDocument.UnitSpliceOutcome? in
+                    let doc = try PDFiumDocument(data: current, password: password)
+                    defer { doc.close() }
+                    return try doc.splicingUnit(originalData: current, pageIndex: request.pageIndex, objectIndices: unit.objectIndices,
+                                                unitBounds: bounds, newText: unit.flowingText, alignment: alignment,
+                                                wrapsLines: unit.lines.count > 1, rewriteAll: true,
+                                                transform: Matrix(a: 1, b: 0, c: 0, d: 1, e: delta, f: 0))
+                }
+                if let moved, moved.coverageSatisfied { bytes = moved.data }
+            }
+            return .applied(bytes)
+        case .replaceImage(let objectIndex, let imageData):
+            let outcome = try? await PDFiumActor.run { () -> PDFiumDocument.ObjectSpliceOutcome? in
+                let doc = try PDFiumDocument(data: data, password: password)
+                defer { doc.close() }
+                return try doc.splicingReplaceImage(originalData: data, pageIndex: request.pageIndex, objectIndex: objectIndex, imageData: imageData)
+            }
+            guard let outcome else { return .failed(String(localized: "This image can’t be replaced (it is drawn inline or shares a structure with other content).")) }
+            return .applied(outcome.data)
+        case .points(let objectIndex, let moves):
+            let outcome = try? await PDFiumActor.run { () -> PDFiumDocument.ObjectSpliceOutcome? in
+                let doc = try PDFiumDocument(data: data, password: password)
+                defer { doc.close() }
+                return try doc.splicingPathPoints(originalData: data, pageIndex: request.pageIndex, moves: [objectIndex: moves])
+            }
+            guard let outcome else { return .failed(String(localized: "This shape can’t be reshaped losslessly.")) }
+            return .applied(outcome.data)
+        case .unit(let unit):
+            let bounds = PDFiumDocument.PageRect(minX: unit.bounds.minX, minY: unit.bounds.minY, maxX: unit.bounds.maxX, maxY: unit.bounds.maxY)
+            let alignment: PDFiumDocument.UnitAlignment = switch unit.alignment {
+            case .left: .left
+            case .center: .center
+            case .right: .right
+            case .justify: .justify
+            }
+            let outcome = try? await PDFiumActor.run { () -> PDFiumDocument.UnitSpliceOutcome? in
+                let doc = try PDFiumDocument(data: data, password: password)
+                defer { doc.close() }
+                return try doc.splicingUnit(originalData: data, pageIndex: request.pageIndex, objectIndices: unit.objectIndices,
+                                            unitBounds: bounds, newText: request.delete ? "" : unit.flowingText,
+                                            alignment: alignment, wrapsLines: unit.lines.count > 1,
+                                            color: request.restyle?.fill, rewriteAll: true, transform: request.transform)
+            }
+            guard let outcome, outcome.coverageSatisfied else {
+                return .failed(String(localized: "This text block can’t be moved losslessly."))
+            }
+            return .applied(outcome.data)
+        }
+    }
+
+    /// Text units in the column immediately right of a vertical table rule: inside
+    /// the rules' extent vertically, starting after `x` and before the next rule.
+    private func cellsRight(ofRule x: Double, objectIndices: [Int], pageIndex: Int) async -> [TextUnit] {
+        guard let model = await pageModel(index: pageIndex) else { return [] }
+        var points: [PDFiumDocument.PathPoint] = []
+        for index in objectIndices { points += await pathPoints(pageIndex: pageIndex, objectIndex: index) ?? [] }
+        let anchors = points.filter { !$0.isControl }
+        guard let top = anchors.map(\.y).max(), let bottom = anchors.map(\.y).min() else { return [] }
+        // Vertical rules: x values shared by at least two points.
+        let xs = Dictionary(grouping: anchors, by: { Int(($0.x * 2).rounded()) }).filter { $0.value.count >= 2 }
+            .map { Double($0.key) / 2 }.sorted()
+        let nextRule = xs.first { $0 > x + 1 } ?? Double.infinity
+        return model.units.filter { unit in
+            unit.bounds.minX > x && unit.bounds.minX < nextRule && unit.bounds.minY >= bottom - 1 && unit.bounds.maxY <= top + 1
+        }
+    }
+
+    /// The editable points of a path object (page space), for Arrange mode.
+    func pathPoints(pageIndex: Int, objectIndex: Int) async -> [PDFiumDocument.PathPoint]? {
+        let password = openPassword
+        guard let data = currentData else { return nil }
+        return try? await PDFiumActor.run {
+            let doc = try PDFiumDocument(data: data, password: password)
+            defer { doc.close() }
+            return try doc.pathPoints(originalData: data, pageIndex: pageIndex, objectIndex: objectIndex)
+        }
+    }
+
+    /// The password the current document was opened with (edits re-open copies).
+    private var openPassword: String?
+
+    /// Applies an edit to a *copy* of `data` and returns the new bytes. The live
+    /// document is untouched until the caller swaps the data in, which keeps undo
+    /// clean and makes a failed edit side-effect free.
+    ///
+    /// Single-object single-line units use the fast path; everything else
+    /// (paragraphs, multi-run lines) goes through the unit planner. Both try the
+    /// document's own fonts first and fall back to matched, embedded fonts only
+    /// for the fonts that can't draw the new characters.
+    func applyEdit(data: Data, request: EditRequest) async -> EditResult {
+        let unit = request.unit
+        let password = openPassword
+        let style = request.style
+        let onlyFamilyChanged = style.sizeScale == nil && style.color == nil && style.alignment == nil
+        if onlyFamilyChanged, unit.supportsSimpleEdit, let objectIndex = unit.primaryObjectIndex {
+            let fontName = unit.lines.first?.runs.first?.fontName ?? ""
+            let hint: PDFiumDocument.TextAlignmentHint = unit.alignment == .center ? .center
+                : (unit.alignment == .right ? .right : .left)
+            // The face to embed if the original font can't draw the text (or the
+            // user picked a family), packaged with just the glyphs this text needs.
+            let face: EmbeddableFont?
+            if let family = style.family {
+                guard let picked = FallbackFontProvider.embeddable(family: family, matching: fontName) else {
+                    let reason = FallbackFontProvider.embeddingProblem(family: family, matching: fontName)
+                    return .familyUnavailable(reason ?? "“\(family)” can’t be embedded in a PDF.")
+                }
+                face = picked
+            } else {
+                face = FallbackFontProvider.embeddable(forFontName: fontName)
+            }
+            let package = face.flatMap { EmbeddedFontBuilder.package(for: $0, text: request.newText) }
+            let preferEmbedding = style.family != nil
+            func attempt(_ fallback: Data?) async -> PDFiumDocument.ReplaceOutcome? {
+                try? await PDFiumActor.run {
+                    let doc = try PDFiumDocument(data: data, password: password)
+                    defer { doc.close() }
+                    return try doc.replacingTextObject(pageIndex: request.pageIndex, objectIndex: objectIndex,
+                                                       newText: request.newText, alignment: hint,
+                                                       fallbackFontData: fallback)
+                }
+            }
+            // Lossless path first: rewrite only this object's showing operator as
+            // an incremental update. Nil means the page isn't one the splicer
+            // models (encrypted, rotated text, exotic encoding…) — fall through.
+            let spliced = try? await PDFiumActor.run { () -> PDFiumDocument.SpliceOutcome? in
+                let doc = try PDFiumDocument(data: data, password: password)
+                defer { doc.close() }
+                return try doc.splicingTextObject(originalData: data, pageIndex: request.pageIndex, objectIndex: objectIndex,
+                                                  newText: request.newText, alignment: hint,
+                                                  embedding: package, preferEmbedding: preferEmbedding)
+            }
+            if let spliced, spliced.coverageSatisfied {
+                Logger(subsystem: "com.example.pdfeditor", category: "Edit")
+                    .debug("spliced incremental update (+\(spliced.data.count - data.count) bytes, embedded font: \(spliced.usedEmbedding))")
+                return .applied(spliced.data, notice: nil)
+            }
+            if style.family != nil {
+                // Splicer declined; the regenerating planner below handles the pick.
+            } else if let first = await attempt(nil), first.coverageSatisfied {
+                return .applied(first.data, notice: nil)
+            }
+            guard let fallback = FallbackFontProvider.embeddable(forFontName: fontName) else { return .coverageUnavailable }
+            if let second = await attempt(fallback.data), second.coverageSatisfied {
+                return .applied(second.data, notice: nil)
+            }
+            return .coverageUnavailable
+        }
+
+        // Unit planner.
+        let indices = unit.objectIndices
+        let bounds = PDFiumDocument.PageRect(minX: unit.bounds.minX, minY: unit.bounds.minY,
+                                             maxX: unit.bounds.maxX, maxY: unit.bounds.maxY)
+        let alignment: PDFiumDocument.UnitAlignment = switch style.alignment ?? unit.alignment {
+        case .left: .left
+        case .center: .center
+        case .right: .right
+        case .justify: .justify
+        }
+        let wraps = unit.lines.count > 1
+        var overrides = PDFiumDocument.StyleOverrides(sizeScale: style.sizeScale, color: style.color,
+                                                      rewriteAll: style.alignment != nil)
+        if let family = style.family {
+            for name in Set(unit.lines.flatMap { $0.runs.map(\.fontName) }) {
+                guard let face = FallbackFontProvider.embeddable(family: family, matching: name) else {
+                    let reason = FallbackFontProvider.embeddingProblem(family: family, matching: name)
+                    return .familyUnavailable(reason ?? "“\(family)” can’t be embedded in a PDF.")
+                }
+                overrides.fontsByBaseName[name] = face.data
+            }
+        }
+        let styleOverrides = overrides
+
+        // Lossless path for whole units (paragraphs, mixed lines), including
+        // restyles. Packages are built per original font for the full new text;
+        // the splicer uses them only where needed.
+        do {
+            var packages: [String: EmbeddedFontPackage] = [:]
+            for name in Set(unit.lines.flatMap { $0.runs.map(\.fontName) }) {
+                let face = style.family.map { FallbackFontProvider.embeddable(family: $0, matching: name) } ?? FallbackFontProvider.embeddable(forFontName: name)
+                if let face, let package = EmbeddedFontBuilder.package(for: face, text: request.newText) { packages[name] = package }
+            }
+            let prefer = style.family != nil
+            let spliced = try? await PDFiumActor.run { () -> PDFiumDocument.UnitSpliceOutcome? in
+                let doc = try PDFiumDocument(data: data, password: password)
+                defer { doc.close() }
+                return try doc.splicingUnit(originalData: data, pageIndex: request.pageIndex, objectIndices: indices, unitBounds: bounds,
+                                            newText: request.newText, alignment: alignment, wrapsLines: wraps,
+                                            embeddings: packages, preferEmbedding: prefer,
+                                            sizeScale: style.sizeScale ?? 1, color: style.color, rewriteAll: style.alignment != nil)
+            }
+            if let spliced {
+                if spliced.isNoOp { return .applied(data, notice: nil) }
+                if spliced.coverageSatisfied {
+                    Logger(subsystem: "com.example.pdfeditor", category: "Edit")
+                        .debug("spliced unit (+\(spliced.data.count - data.count) bytes, lines \(spliced.lineDelta >= 0 ? "+" : "")\(spliced.lineDelta))")
+                    return .applied(spliced.data, notice: await notice(lineDelta: spliced.lineDelta, writtenBounds: spliced.writtenBounds, request: request))
+                }
+                // Not coverable even with packages: no font can draw it.
+                return .coverageUnavailable
+            }
+            let reason = await PDFiumActor.run { PDFiumDocument.lastSpliceDecline ?? "?" }
+            Logger(subsystem: "com.example.pdfeditor", category: "Edit").debug("unit splice declined at \(reason, privacy: .public); regenerating")
+        }
+
+        func attempt(_ fallbacks: [String: Data]) async -> PDFiumDocument.UnitEditOutcome? {
+            try? await PDFiumActor.run {
+                let doc = try PDFiumDocument(data: data, password: password)
+                defer { doc.close() }
+                return try doc.replacingUnit(pageIndex: request.pageIndex, objectIndices: indices,
+                                             unitBounds: bounds, newText: request.newText,
+                                             alignment: alignment, wrapsLines: wraps, fallbackFonts: fallbacks,
+                                             overrides: styleOverrides)
+            }
+        }
+        guard var outcome = await attempt([:]) else { return .failed }
+        if !outcome.coverageSatisfied {
+            var fallbacks: [String: Data] = [:]
+            for name in outcome.uncoveredFontNames {
+                if let font = FallbackFontProvider.embeddable(forFontName: name) { fallbacks[name] = font.data }
+            }
+            guard !fallbacks.isEmpty, let retry = await attempt(fallbacks), retry.coverageSatisfied else {
+                return .coverageUnavailable
+            }
+            outcome = retry
+        }
+        guard let edited = outcome.data else { return .applied(data, notice: nil) } // no-op
+        return .applied(edited, notice: await notice(lineDelta: outcome.lineDelta, writtenBounds: outcome.writtenBounds, request: request))
+    }
+
+    /// The non-modal growth / overlap notice for an applied unit edit, if any.
+    private func notice(lineDelta: Int, writtenBounds: PDFiumDocument.PageRect?, request: EditRequest) async -> String? {
+        if lineDelta > 0 {
+            let n = lineDelta
+            return n == 1
+                ? String(localized: "The paragraph is now 1 line longer and may overlap what’s below it.")
+                : String(localized: "The paragraph is now \(n) lines longer and may overlap what’s below it.")
+        }
+        guard let written = writtenBounds, let model = await pageModel(index: request.pageIndex) else {
+            return nil
+        }
+        let others = model.units.filter { $0.id != request.unit.id }
+        let overlaps = others.contains {
+            $0.bounds.maxX > written.minX + 0.5 && $0.bounds.minX < written.maxX - 0.5
+                && $0.bounds.maxY > written.minY + 0.5 && $0.bounds.minY < written.maxY - 0.5
+        }
+        return overlaps ? String(localized: "The edited text now overlaps nearby content.") : nil
+    }
+
+    /// Builds (and caches) the detected-object model for a page, for Inspect mode
+    /// and hit-testing. Extraction runs on the actor; segmentation is pure.
+    func pageModel(index: Int) async -> PageModel? {
+        if let cached = modelCache[index] { return cached }
+        guard let doc = engineDoc, index >= 0, index < pageCount else { return nil }
+        let raw = await PDFiumActor.run { doc.extractPage(at: index) }
+        let model = PageModelBuilder.build(from: raw)
+        modelCache[index] = model
+        return model
+    }
+
+    private func closeEngineDoc() {
+        modelCache.removeAll()
+        if let doc = engineDoc {
+            Task { await PDFiumActor.run { doc.close() } }
+            engineDoc = nil
+        }
+    }
+
+    private static func message(for error: Error) -> String {
+        if let e = error as? PDFiumError {
+            switch e {
+            case .badFormat: return String(localized: "This file isn’t a readable PDF.")
+            case .unsupportedSecurity: return String(localized: "This PDF uses an unsupported security scheme.")
+            case .fileNotFound: return String(localized: "The file couldn’t be opened.")
+            default: return String(localized: "The PDF couldn’t be opened.")
+            }
+        }
+        return String(localized: "The PDF couldn’t be opened.")
+    }
+}

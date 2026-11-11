@@ -1,17 +1,69 @@
-//
-//  PDFEditorApp.swift
-//  PDFEditor
-//
-//  Created by Vamsidhar Kolukuluri on 06/11/26.
-//
-
+import FontMatch
 import SwiftUI
 
 @main
 struct PDFEditorApp: App {
+    init() {
+        // Re-register any previously downloaded fonts for this process.
+        let bundleID = Bundle.main.bundleIdentifier ?? "com.example.pdfeditor"
+        GoogleFontsDownloader.registerDownloadedFonts(bundleID: bundleID)
+    }
+
     var body: some Scene {
-        WindowGroup {
-            ContentView()
+        DocumentGroup(newDocument: { PDFDocumentModel() }) { configuration in
+            DocumentView(document: configuration.document, fileURL: configuration.fileURL)
         }
+        .commands {
+            ViewerCommands()
+        }
+    }
+}
+
+/// Menu commands for zoom and inspect, driven by the focused document's viewer.
+struct ViewerCommands: Commands {
+    @FocusedValue(\.viewerState) private var viewer
+    @FocusedValue(\.exportPDF) private var export
+
+    var body: some Commands {
+        CommandGroup(after: .importExport) {
+            Button("Export as PDF…") { export?.perform() }
+                .keyboardShortcut("e", modifiers: [.command, .shift])
+                .disabled(export == nil)
+        }
+        CommandGroup(after: .undoRedo) {
+            Divider()
+            Button("Apply Edit") { viewer?.pendingEditCommand = .apply }
+                .keyboardShortcut(.return, modifiers: .command)
+                .disabled(!(viewer?.isEditing ?? false))
+            Button("Cancel Edit") { viewer?.pendingEditCommand = .cancel }
+                .keyboardShortcut(.escape, modifiers: [])
+                .disabled(!(viewer?.isEditing ?? false))
+        }
+        CommandGroup(after: .toolbar) {
+            Button("Zoom In") { viewer?.zoomIn() }
+                .keyboardShortcut("+", modifiers: .command)
+                .disabled(viewer == nil)
+            Button("Zoom Out") { viewer?.zoomOut() }
+                .keyboardShortcut("-", modifiers: .command)
+                .disabled(viewer == nil)
+            Button("Actual Size") { viewer?.actualSize() }
+                .keyboardShortcut("0", modifiers: .command)
+                .disabled(viewer == nil)
+            Button("Fit Width") { viewer?.fitWidth() }
+                .keyboardShortcut("9", modifiers: .command)
+                .disabled(viewer == nil)
+
+            Divider()
+
+            Button(showingDetected ? "Hide Detected Objects" : "Show Detected Objects") {
+                viewer?.showDetectedObjects.toggle()
+            }
+            .keyboardShortcut("i", modifiers: [.command, .shift])
+            .disabled(viewer == nil)
+        }
+    }
+
+    private var showingDetected: Bool {
+        viewer?.showDetectedObjects ?? false
     }
 }

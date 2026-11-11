@@ -1,0 +1,77 @@
+import CoreText
+import Foundation
+import PDFSyntax
+
+/// Turns an installed face into an `EmbeddedFontPackage` for a piece of text:
+/// glyph ids and advances from CoreText, descriptor metrics in 1/1000 em, and a
+/// TrueType program subset to the glyphs used (CFF programs are embedded whole).
+public enum EmbeddedFontBuilder {
+
+    /// Glyph ids for `text` in `face`'s program, one per unicode scalar, or nil
+    /// when the face lacks a glyph (fallback must be chosen elsewhere).
+    public static func glyphs(for text: String, face: EmbeddableFont) -> [UInt16]? {
+        return CoreTextLock.withLock {
+            let font = CTFontCreateWithName(face.postScriptName as CFString, 1000, nil)
+            return glyphs(for: text, font: font)
+        }
+    }
+
+    static func glyphs(for text: String, font: CTFont) -> [UInt16]? {
+        var result: [UInt16] = []
+        for scalar in text.unicodeScalars {
+            let units = Array(String(Character(scalar)).utf16)
+            var glyphs = [CGGlyph](repeating: 0, count: units.count)
+            guard CTFontGetGlyphsForCharacters(font, units, &glyphs, units.count), let g = glyphs.first, g != 0 else {
+                return nil
+            }
+            result.append(g)
+        }
+        return result
+    }
+
+    /// Builds the package. `text` is everything the font must draw.
+    public static func package(for face: EmbeddableFont, text: String) -> EmbeddedFontPackage? {
+        return CoreTextLock.withLock {
+            let font = CTFontCreateWithName(face.postScriptName as CFString, 1000, nil)
+            guard let gids = glyphs(for: text, font: font) else { return nil }
+
+            var unicode: [UInt16: [UInt32]] = [:]
+            for (gid, scalar) in zip(gids, text.unicodeScalars) where unicode[gid] == nil { unicode[gid] = [scalar.value] }
+            let unique = Array(Set(gids))
+            var advances = [CGSize](repeating: .zero, count: unique.count)
+            _ = CTFontGetAdvancesForGlyphs(font, .horizontal, unique.map { CGGlyph($0) }, &advances, unique.count)
+            var widths: [UInt16: Int] = [:]
+            for (gid, adv) in zip(unique, advances) { widths[gid] = Int(adv.width.rounded()) } // size 1000 → 1/1000 em
+
+            let program: Data
+            if face.isCFF {
+                program = face.data
+            } else {
+                guard let subset = TrueTypeSubsetter.subset(face.data, glyphs: Set(gids)) else { return nil }
+                program = subset
+            }
+
+            let traits = CTFontGetSymbolicTraits(font)
+            var flags = 4 // Symbolic: the font's own encoding (Identity) is used
+            if traits.contains(.traitMonoSpace) { flags |= 1 }
+            if traits.contains(.traitItalic) { flags |= 1 << 6 }
+            let box = CTFontGetBoundingBox(font)
+            let weight = (CTFontCopyTraits(font) as? [CFString: Any])?[kCTFontWeightTrait] as? Double ?? 0
+            let stemV = Int(80 + max(0, weight) * 120) // rough; only hinting aids use it
+
+            return EmbeddedFontPackage(
+                postScriptName: face.postScriptName,
+                program: program,
+                isCFF: face.isCFF,
+                flags: flags,
+                bbox: [Int(box.minX.rounded()), Int(box.minY.rounded()), Int(box.maxX.rounded()), Int(box.maxY.rounded())],
+                italicAngle: CTFontGetSlantAngle(font),
+                ascent: Int(CTFontGetAscent(font).rounded()),
+                descent: -Int(CTFontGetDescent(font).rounded()),
+                capHeight: Int(CTFontGetCapHeight(font).rounded()),
+                stemV: stemV,
+                widths: widths,
+                unicode: unicode)
+        }
+    }
+}

@@ -1,0 +1,8 @@
+# Build products and per-user state
+Packages/.build/
+DerivedData/
+build/
+*.xcuserstate
+xcuserdata/
+.DS_Store
+/tmp/

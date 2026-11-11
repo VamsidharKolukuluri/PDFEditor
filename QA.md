@@ -1,0 +1,110 @@
+# QA Notes
+
+## Automated tests
+
+### Engine (`Scripts/test-packages.sh`)
+
+99 tests (several parameterized) passing, zero warnings, Swift 6 strict
+concurrency. Repeated full runs are stable.
+
+| Brief test | What is checked | Status |
+|---|---|---|
+| 1 Units follow the document | Heading, 3-line paragraph, 2-run total line, 9 separate table cells, 1 image, 2 shapes (band + whole table) | ✅ |
+| 2 Original font reused | Digit edit draws with the original font object; page renders identically outside the edited cell (pixel diff < 0.05 %) | ✅ |
+| 3 Missing characters fall back | "Zonal Report 2026" embeds an installed serif and stays centred within 1.5 pt | ✅ |
+| 4 Mixed styles survive | Bold red amount stays bold and red; label stays regular black | ✅ |
+| 5 Growing paragraph reflows | Re-wraps inside the right edge at the same pitch, gains one line, reports `lineDelta = 1` | ✅ |
+| 6 Unchanged lines untouched | Every glyph not on the edited line keeps its origin (≤ 0.06 pt), page-wide | ✅ |
+| 7 Undo, redo, save, reopen | Snapshot restore + full-rewrite save + reopen read correctly | ✅ |
+| 8 Edit → undo → edit again | Correct glyphs; every character's font resolves | ✅ |
+| 9 No-op edit | Engine returns no data; UI creates no undo step | ✅ |
+| 10 Font matching | Name-parsing table (12), metric twins (11); fsType least-restrictive rule (Futura 0x0006 embeds, restricted-only and bitmap-only refused); CFF fonts (SF Mono, SF Pro Text) embed as bare CFF and render; variable fonts embed their default instance, other weights use static siblings | ✅ |
+| 11 Shared text objects | Editing one run of a shared kerned showing leaves the neighbour in place | ✅ |
+| Render comparison | Edit then undo reproduces the original pixels exactly | ✅ |
+| §3.6 protection | Edited + saved password-protected PDF still requires the password | ✅ |
+| Tiling | A rendered tile equals the same region of a full render | ✅ |
+| Splice (M7) | Single-run edits are incremental updates: original bytes are a prefix, +<2 KB, every other glyph origin identical, pixel-identical outside the cell, centring kept, sibling run on the same line stays put, chains onto PDFium-written files, unsupported characters refused without changing the file | ✅ |
+| Splice + embedding | Missing glyphs (“Zürich 2026”) use an embedded Helvetica subset (<80 KB update, real ink, neighbours untouched); a family pick (Georgia) embeds that family as a subset (<60 KB) and the following operators keep their own font; a CFF pick (SF Mono) embeds and renders; subset keeps glyph count, drops cmap/variation tables, widths match CoreText | ✅ |
+| Splice + units | Paragraph grows and re-wraps inside its right edge at the same pitch (+1 line), nothing outside moves (page-wide, exact); mixed line keeps the bold red amount's font and colour; no-op reports no change; uncovered characters refused; new characters via an embedded subset; ligatures the package lacks are written as component letters | ✅ |
+| Splice + restyle | Colour override recolours a mixed line (bold amount stays bold); 1.5× size scales a cell to 16.5 pt with neighbours untouched; centre alignment moves every paragraph line to the unit's centre | ✅ |
+| Arrange (M8) | Image moves/resizes about an anchor with zero pixel change elsewhere; the table's rules move together while every glyph stays; delete removes only the object; stroke colour + 2 pt width restyle; a paragraph moves and scales 1.2× as a whole | ✅ |
+| Paths (M9/M10) | Path points come back in page space; moving an interior column rule by 25 pt moves only that rule's points, other rules and all text exact; a rectangle corner edit becomes a polygon while a consistent edge move stays `re` | ✅ |
+| Encryption | A password-protected file (as CoreGraphics writes it) parses with the password, refuses a wrong one, splices a text edit, and the result still needs the password and shows the new text | ✅ |
+| Insert / replace | New rectangle + line land on top with the right style; inserted text uses an embedded Georgia subset and is editable losslessly afterwards; JPEG passes through, PNG becomes Flate RGB + SMask; replacing an image keeps its frame and pixel size changes | ✅ |
+| PDFSyntax | Lexer/parser, Flate round trip, PNG predictor, ASCII filters, pages + content via xref table and xref stream (object streams), broken-xref reconstruction, incremental update on both xref styles | ✅ |
+| Consecutive cells | Editing R3C1, R3C2, R3C3 one after another all apply (PDFium's generated trailing space is not a coverage failure) | ✅ |
+| Fidelity | Header band colour and coloured text survive an edit | ✅ |
+
+### UI test (`PDFEditorUITests`)
+
+`testEditTableCellInPlace` opens a generated fixture through Launch Services,
+clicks table cell R2C2 (exposed as an accessibility element), types "C2R2",
+presses Return, and checks the page reads C2R2 while neighbours are unchanged.
+It compiles and the runner starts, but **has not run yet**: macOS refused to
+enter UI-automation mode on this machine ("Timed out while enabling automation
+mode"). Allow automation once (admin prompt on first run from Xcode, or
+`sudo automationmodetool enable-automationmode-without-authentication`), then run
+the `PDFEditorUITests` scheme.
+
+### Test-suite note: fixtures are generated under a lock
+
+CoreGraphics' PDF font subsetting is process-global. With suites running in
+parallel, two `CGPDFContext`s open at once leaked one document's Helvetica
+subset into the other (the invoice fixture gained a second `+Helvetica` with
+LastChar 116 — the glyphs of "Secret 1234"). The engine then regenerated the
+page against the wrong font and glyph widths collapsed, which showed up as a
+1-in-4 intermittent failure. All fixture generators now take a process-wide
+file lock (`withSerializedPDFContext`). The app never writes two PDF contexts
+concurrently, so this does not affect it — but a real-world PDF containing two
+fonts with the same BaseFont is worth a corpus check (see table below).
+
+## What PDFium's `FPDFPage_GenerateContent` drops
+
+Characterized by tests; compensation in DECISIONS.md.
+
+- With **no** object changes it is faithful.
+- After an edit it re-serializes the page and **drops fill colours** of paths and
+  text (backgrounds and coloured text turned black). Fixed by re-asserting colours
+  before regenerating.
+- It loses per-glyph positioning of text a producer wrote as **one kerned showing
+  split into several objects**, anywhere on the page. Fixed by the fidelity guard:
+  reload, compare every glyph's origin and colour, re-emit drifted objects as word
+  segments pinned to their exact origins.
+- Pinning one glyph per object made PDFium's extractor drop adjacent identical
+  glyphs ("All" → "Al") and lose word spaces — so pins are word segments, split
+  only at kerned pairs. Copy/search stay correct.
+- Marked-content (tagged PDF) preservation has **not** been verified on a tagged
+  document yet — check in the corpus pass below.
+
+## Performance and memory (by design; measure in the corpus pass)
+
+- Opening reads page sizes only (no page loads); the first page renders on its own.
+- Rendering is off the main thread on the PDFium actor; pages over 4096 px are
+  tiled (1024 px tiles, visible area only); page images sit in a 256 MB LRU and
+  are purged under memory pressure.
+- Edits run on a fresh copy of the document; typical-page edits in the test suite
+  complete well under 100 ms on Apple silicon.
+
+Budgets to confirm on real hardware: first page < 500 ms on a 300-page file;
+60 fps scroll on a 2020 MacBook Air; editor opens < 150 ms; apply < 200 ms;
+< 500 MB while scrolling 300 pages.
+
+## Real-world corpus (manual) — pending
+
+Needs real files. For each: open; edit a heading, a paragraph, a table cell and a
+number; save; reopen in Preview and one other viewer; note anything wrong.
+
+| Source | Result |
+|---|---|
+| Word export (Calibri, Cambria) | — |
+| Google Docs export | — |
+| Pages export | — |
+| Chrome "Save as PDF" | — |
+| LaTeX (Type 1 fonts) | — |
+| Scanned PDF with OCR layer (OCR text must not be editable) | — |
+| Rotated page (shown, not editable, reason on hover) | — |
+| Password-protected file | — |
+| Digitally signed file (warning before first edit) | — |
+| 300-page file (performance budgets) | — |
+| Tagged PDF (marked content survives an edit) | — |
+| Two fonts sharing one BaseFont name (PDFium regenerates against the right one) | — |
