@@ -24,7 +24,7 @@ struct ShapeStylePanel: View {
                 Spacer()
                 Text(sizeText).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
-            if selection.kind == .shape {
+            if selection.kind == .shape && selection.members.isEmpty {
                 Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 6) {
                     GridRow {
                         Toggle("Fill", isOn: $hasFill).toggleStyle(.checkbox)
@@ -77,6 +77,7 @@ struct ShapeStylePanel: View {
 
     private var hint: String {
         switch selection.kind {
+        case _ where !selection.members.isEmpty: return String(localized: "Drag to move everything together; handles scale the group. ⇧-click adds or removes items.")
         case .text: return String(localized: "Drag to move. Corner handles scale the text.")
         case .image, .form: return String(localized: "Drag to move. Handles resize; ⇧ keeps the aspect ratio.")
         case .shape: return ""

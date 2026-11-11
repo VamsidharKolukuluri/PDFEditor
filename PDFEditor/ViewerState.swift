@@ -104,8 +104,44 @@ struct ArrangeSelection: Equatable {
     var lineWidth: Double?
     /// For text blocks: the unit, so a move can be re-emitted.
     var unit: TextUnit?
+    /// Further selected objects (⇧-click, marquee). `bounds` then spans them all.
+    var members: [ArrangeSelection] = []
+
+    /// Every selected item including the primary one.
+    var all: [ArrangeSelection] { [primary] + members }
+    private var primary: ArrangeSelection {
+        var p = self; p.members = []; return p
+    }
+
+    /// Adds another item (or removes it if already present) and grows the bounds.
+    func toggling(_ item: ArrangeSelection) -> ArrangeSelection? {
+        var list = all
+        if let i = list.firstIndex(where: { $0.pageIndex == item.pageIndex && $0.objectIndices == item.objectIndices }) {
+            list.remove(at: i)
+        } else if item.pageIndex == pageIndex {
+            list.append(item)
+        }
+        return ArrangeSelection.group(list)
+    }
+
+    /// A selection spanning `items` (same page). One item stays a plain selection.
+    static func group(_ items: [ArrangeSelection]) -> ArrangeSelection? {
+        guard var first = items.first else { return nil }
+        first.members = []
+        guard items.count > 1 else { return first }
+        var union = first.bounds
+        for item in items.dropFirst() {
+            union = EdgeRect(minX: min(union.minX, item.bounds.minX), minY: min(union.minY, item.bounds.minY),
+                             maxX: max(union.maxX, item.bounds.maxX), maxY: max(union.maxY, item.bounds.maxY))
+        }
+        var group = first
+        group.members = items.dropFirst().map { var m = $0; m.members = []; return m }
+        group.bounds = union
+        return group
+    }
 
     var title: String {
+        if !members.isEmpty { return String(localized: "\(members.count + 1) objects") }
         switch kind {
         case .image: return String(localized: "Image")
         case .shape: return objectIndices.count > 1 ? String(localized: "Shape group") : String(localized: "Shape")

@@ -328,7 +328,7 @@ struct PDFCanvasView: NSViewRepresentable {
                 let command = parts.first ?? "", argument = parts.count > 1 ? parts[1] : ""
                 log.debug("step \(command, privacy: .public): \(argument, privacy: .public)")
                 switch command {
-                case "click", "move":
+                case "click", "move", "shiftclick":
                     // Models load asynchronously: wait up to 4 s for the target.
                     var resolved: NSPoint? = nil
                     for _ in 0..<40 {
@@ -346,7 +346,15 @@ struct PDFCanvasView: NSViewRepresentable {
                                            eventNumber: 0, clickCount: 1, pressure: 1)
                     }
                     log.debug("target '\(argument, privacy: .public)' at window point \(point.x, privacy: .public),\(point.y, privacy: .public); window frame \(String(describing: window.frame), privacy: .public)")
-                    if command == "move" {
+                    if command == "shiftclick" {
+                        let flags: NSEvent.ModifierFlags = .shift
+                        if let down = NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                                                         windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1),
+                           let up = NSEvent.mouseEvent(with: .leftMouseUp, location: point, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                                                       windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) {
+                            NSApp.sendEvent(down); NSApp.sendEvent(up)
+                        }
+                    } else if command == "move" {
                         if let moved = mouse(.mouseMoved) { documentView?.mouseMoved(with: moved) }
                         let cursor = NSCursor.current == .pointingHand ? "pointingHand"
                             : NSCursor.current == .iBeam ? "iBeam" : NSCursor.current == .arrow ? "arrow" : "other"
@@ -623,7 +631,7 @@ struct PDFCanvasView: NSViewRepresentable {
             return nil
         }
 
-        private func documentRect(for b: EdgeRect, layout: (index: Int, frame: CGRect, pageHeight: Double), zoom: CGFloat) -> CGRect {
+        func documentRect(for b: EdgeRect, layout: (index: Int, frame: CGRect, pageHeight: Double), zoom: CGFloat) -> CGRect {
             CGRect(
                 x: layout.frame.minX + b.minX * zoom,
                 y: layout.frame.minY + (layout.pageHeight - b.maxY) * zoom,
@@ -660,6 +668,8 @@ struct PDFCanvasView: NSViewRepresentable {
                 case rule(vertical: Bool, position: Double)
                 /// Dragging one vertex of the selected path.
                 case point(objectIndex: Int, index: Int)
+                /// Rubber-band selection on empty space.
+                case marquee
             }
             var mode: Mode
             var start: CGPoint
@@ -734,7 +744,7 @@ struct PDFCanvasView: NSViewRepresentable {
 
         /// The rule within 4 px of a document point, if any.
         private func rule(atDocumentPoint p: CGPoint) -> (vertical: Bool, position: Double, from: Double, to: Double, pageIndex: Int)? {
-            guard let sel = selection, sel.kind == .shape, let layout = pageLayout().first(where: { $0.index == sel.pageIndex }) else { return nil }
+            guard let sel = selection, sel.kind == .shape, sel.members.isEmpty, let layout = pageLayout().first(where: { $0.index == sel.pageIndex }) else { return nil }
             let page = pagePoint(fromDocumentPoint: p, layout: layout)
             let tolerance = 4 / Double(currentZoom)
             var best: (vertical: Bool, position: Double, from: Double, to: Double, pageIndex: Int)?
@@ -803,7 +813,7 @@ struct PDFCanvasView: NSViewRepresentable {
 
         /// Double-click on a selected shape toggles vertex editing.
         func arrangeDoubleClick(atDocumentPoint p: CGPoint) {
-            guard let sel = selection, sel.kind == .shape, let rect = selectionDocumentRect(), rect.insetBy(dx: -4, dy: -4).contains(p) else { return }
+            guard let sel = selection, sel.kind == .shape, sel.members.isEmpty, let rect = selectionDocumentRect(), rect.insetBy(dx: -4, dy: -4).contains(p) else { return }
             pointEditing.toggle()
             selectedVertex = nil
             inspectOverlay?.needsDisplay = true
@@ -851,6 +861,9 @@ struct PDFCanvasView: NSViewRepresentable {
                                     fillColor: part?.fillColor, strokeColor: part?.strokeColor,
                                     lineWidth: (part?.hasStroke ?? false) ? part?.lineWidth : nil)
         }
+
+        /// Text scales uniformly (glyphs can't stretch), so any selection with text does.
+        private var selectionNeedsUniformScale: Bool { selection?.all.contains { $0.kind == .text } ?? false }
 
         func selectionDocumentRect() -> CGRect? {
             guard let sel = selection, let layout = pageLayout().first(where: { $0.index == sel.pageIndex }) else { return nil }
@@ -930,6 +943,11 @@ struct PDFCanvasView: NSViewRepresentable {
                 return
             }
             if pointEditing { selectedVertex = nil; inspectOverlay?.needsDisplay = true }
+            if modifiers.contains(.shift), !modifiers.contains(.option), let t = arrangeTarget(atDocumentPoint: p) {
+                // ⇧-click adds to / removes from the selection, even inside its box.
+                setSelection(selection.map { $0.toggling(t) ?? nil } ?? t)
+                return
+            }
             if let r = rule(atDocumentPoint: p), let rect = selectionDocumentRect() {
                 arrangeDrag = ArrangeDrag(mode: .rule(vertical: r.vertical, position: r.position), start: p, original: rect, current: rect, uniform: false)
                 return
@@ -938,7 +956,7 @@ struct PDFCanvasView: NSViewRepresentable {
             if let rect = selectionDocumentRect() {
                 if let h = Self.handleRects(for: rect).firstIndex(where: { $0.insetBy(dx: -3, dy: -3).contains(p) }) {
                     arrangeDrag = ArrangeDrag(mode: .resize(handle: h), start: p, original: rect, current: rect,
-                                              uniform: modifiers.contains(.shift) || selection?.kind == .text)
+                                              uniform: modifiers.contains(.shift) || selectionNeedsUniformScale)
                     return
                 }
                 if rect.insetBy(dx: -2, dy: -2).contains(p) {
@@ -949,6 +967,11 @@ struct PDFCanvasView: NSViewRepresentable {
             }
             var target = arrangeTarget(atDocumentPoint: p)
             if modifiers.contains(.option), let t = target { target = groupSelection(for: t) }
+            if target == nil {
+                setSelection(nil)
+                arrangeDrag = ArrangeDrag(mode: .marquee, start: p, original: CGRect(origin: p, size: .zero), current: CGRect(origin: p, size: .zero), uniform: false)
+                return
+            }
             setSelection(target)
             if target != nil, let rect = selectionDocumentRect() {
                 arrangeDrag = ArrangeDrag(mode: .move, start: p, original: rect, current: rect, uniform: false)
@@ -966,7 +989,7 @@ struct PDFCanvasView: NSViewRepresentable {
             }
             guard var drag = arrangeDrag else { return }
             currentDragDelta = CGPoint(x: p.x - drag.start.x, y: p.y - drag.start.y)
-            drag.uniform = modifiers.contains(.shift) || selection?.kind == .text
+            drag.uniform = modifiers.contains(.shift) || selectionNeedsUniformScale
             drag.current = Self.dragRect(drag, to: p)
             arrangeDrag = drag
             if case .move = drag.mode { NSCursor.closedHand.set() }
@@ -979,6 +1002,8 @@ struct PDFCanvasView: NSViewRepresentable {
             switch d.mode {
             case .rule, .point:
                 return o
+            case .marquee:
+                return CGRect(x: min(d.start.x, p.x), y: min(d.start.y, p.y), width: abs(p.x - d.start.x), height: abs(p.y - d.start.y))
             case .move:
                 return o.offsetBy(dx: dx, dy: dy)
             case .resize(let h):
@@ -1013,6 +1038,30 @@ struct PDFCanvasView: NSViewRepresentable {
             NSCursor.openHand.set()
             guard let sel = selection, let layout = pageLayout().first(where: { $0.index == sel.pageIndex }) else { return }
             switch drag.mode {
+            case .marquee:
+                let rect = drag.current
+                guard rect.width > 3 || rect.height > 3, let layout = pageLayout().first(where: { $0.frame.intersects(rect) }),
+                      let model = models[layout.index] else { return }
+                let zoom = currentZoom
+                func inside(_ b: EdgeRect) -> Bool { rect.contains(documentRect(for: b, layout: layout, zoom: zoom)) }
+                var items: [ArrangeSelection] = []
+                for image in model.images where image.objectIndex >= 0 && inside(image.bounds) {
+                    items.append(ArrangeSelection(pageIndex: layout.index, kind: .image, objectIndices: [image.objectIndex], bounds: image.bounds))
+                }
+                for form in model.forms where inside(form.bounds) {
+                    items.append(ArrangeSelection(pageIndex: layout.index, kind: .form, objectIndices: [form.objectIndex], bounds: form.bounds))
+                }
+                for shape in model.shapes {
+                    for part in shape.parts where inside(part.bounds) {
+                        items.append(ArrangeSelection(pageIndex: layout.index, kind: .shape, objectIndices: [part.objectIndex], bounds: part.bounds,
+                                                      fillColor: part.fillColor, strokeColor: part.strokeColor, lineWidth: part.hasStroke ? part.lineWidth : nil))
+                    }
+                }
+                for unit in model.units where !unit.objectIndices.isEmpty && inside(unit.bounds) {
+                    items.append(ArrangeSelection(pageIndex: layout.index, kind: .text, objectIndices: unit.objectIndices, bounds: unit.bounds, unit: unit))
+                }
+                setSelection(ArrangeSelection.group(items))
+                return
             case .rule(let vertical, let position):
                 let zoom = Double(currentZoom)
                 let delta = vertical ? Double(p.x - drag.start.x) / zoom : -Double(p.y - drag.start.y) / zoom
@@ -1040,16 +1089,28 @@ struct PDFCanvasView: NSViewRepresentable {
             let oldPage = pageRect(fromDocumentRect: o, layout: layout), newPage = pageRect(fromDocumentRect: n, layout: layout)
             var sx = (newPage.maxX - newPage.minX) / max(oldPage.maxX - oldPage.minX, 0.001)
             var sy = (newPage.maxY - newPage.minY) / max(oldPage.maxY - oldPage.minY, 0.001)
-            if sel.kind == .text { let u = (sx + sy) / 2; sx = u; sy = u }
+            if selectionNeedsUniformScale { let u = (sx + sy) / 2; sx = u; sy = u }
             let transform = Matrix(a: sx, b: 0, c: 0, d: sy, e: newPage.minX - oldPage.minX * sx, f: newPage.minY - oldPage.minY * sy)
             apply(transform: transform, to: sel, newBounds: newPage)
         }
 
+        private static func target(for item: ArrangeSelection) -> PDFDocumentSession.ArrangeRequest.Target {
+            item.kind == .text && item.unit != nil ? .unit(item.unit!) : .objects(item.objectIndices)
+        }
+
+        private static func moved(_ b: EdgeRect, by t: Matrix) -> EdgeRect {
+            let corners = [(b.minX, b.minY), (b.maxX, b.minY), (b.minX, b.maxY), (b.maxX, b.maxY)].map { t.apply(x: $0.0, y: $0.1) }
+            return EdgeRect(minX: corners.map(\.x).min()!, minY: corners.map(\.y).min()!, maxX: corners.map(\.x).max()!, maxY: corners.map(\.y).max()!)
+        }
+
         private func apply(transform: Matrix, to sel: ArrangeSelection, newBounds: EdgeRect) {
-            let target: PDFDocumentSession.ArrangeRequest.Target = sel.kind == .text && sel.unit != nil ? .unit(sel.unit!) : .objects(sel.objectIndices)
+            let target: PDFDocumentSession.ArrangeRequest.Target = sel.members.isEmpty
+                ? Self.target(for: sel) : .group(sel.all.map { Self.target(for: $0) })
+            // Move every member's box so the selection can be found again after the reload.
             var updated = sel
             updated.bounds = newBounds
-            pendingReselect = (sel.pageIndex, newBounds)
+            updated.members = sel.members.map { var m = $0; m.bounds = Self.moved($0.bounds, by: transform); return m }
+            pendingReselect = (sel.pageIndex, sel.members.isEmpty ? newBounds : Self.moved(sel.all[0].bounds, by: transform))
             setSelection(updated)
             onArrange?(PDFDocumentSession.ArrangeRequest(pageIndex: sel.pageIndex, target: target, transform: transform))
         }
@@ -1106,7 +1167,8 @@ struct PDFCanvasView: NSViewRepresentable {
 
         func deleteSelection() {
             guard let sel = selection else { return }
-            let target: PDFDocumentSession.ArrangeRequest.Target = sel.kind == .text && sel.unit != nil ? .unit(sel.unit!) : .objects(sel.objectIndices)
+            let target: PDFDocumentSession.ArrangeRequest.Target = sel.members.isEmpty
+                ? Self.target(for: sel) : .group(sel.all.map { Self.target(for: $0) })
             setSelection(nil)
             onArrange?(PDFDocumentSession.ArrangeRequest(pageIndex: sel.pageIndex, target: target, delete: true))
         }
@@ -1126,6 +1188,26 @@ struct PDFCanvasView: NSViewRepresentable {
             guard let pending = pendingReselect, var sel = selection, sel.pageIndex == pending.pageIndex,
                   let model = models[pending.pageIndex] else { return }
             pendingReselect = nil
+            if !sel.members.isEmpty {
+                // Groups: find each member again by its (already moved) box.
+                func resolve(_ item: ArrangeSelection) -> ArrangeSelection? {
+                    func near(_ a: EdgeRect, _ b: EdgeRect) -> Bool {
+                        abs(a.minX - b.minX) < 1.5 && abs(a.minY - b.minY) < 1.5 && abs(a.maxX - b.maxX) < 1.5 && abs(a.maxY - b.maxY) < 1.5
+                    }
+                    switch item.kind {
+                    case .image: return model.images.first { near($0.bounds, item.bounds) }.map { ArrangeSelection(pageIndex: item.pageIndex, kind: .image, objectIndices: [$0.objectIndex], bounds: $0.bounds) }
+                    case .form: return model.forms.first { near($0.bounds, item.bounds) }.map { ArrangeSelection(pageIndex: item.pageIndex, kind: .form, objectIndices: [$0.objectIndex], bounds: $0.bounds) }
+                    case .shape: return model.shapes.flatMap(\.parts).first { near($0.bounds, item.bounds) }.map {
+                        ArrangeSelection(pageIndex: item.pageIndex, kind: .shape, objectIndices: [$0.objectIndex], bounds: $0.bounds, fillColor: $0.fillColor, strokeColor: $0.strokeColor, lineWidth: $0.hasStroke ? $0.lineWidth : nil) }
+                    case .text:
+                        let cx = (item.bounds.minX + item.bounds.maxX) / 2, cy = (item.bounds.minY + item.bounds.maxY) / 2
+                        return model.units.first { $0.bounds.minX - 2 <= cx && cx <= $0.bounds.maxX + 2 && $0.bounds.minY - 2 <= cy && cy <= $0.bounds.maxY + 2 }
+                            .map { ArrangeSelection(pageIndex: item.pageIndex, kind: .text, objectIndices: $0.objectIndices, bounds: $0.bounds, unit: $0) }
+                    }
+                }
+                setSelection(ArrangeSelection.group(sel.all.compactMap(resolve)))
+                return
+            }
             let target = pending.bounds
             func near(_ a: EdgeRect, _ b: EdgeRect) -> Bool {
                 abs(a.minX - b.minX) < 1.5 && abs(a.minY - b.minY) < 1.5 && abs(a.maxX - b.maxX) < 1.5 && abs(a.maxY - b.maxY) < 1.5
@@ -1690,6 +1772,13 @@ final class InspectOverlayView: NSView {
         }
 
         if coordinator.arrangeEnabled {
+            if let drag = coordinator.arrangeDrag, case .marquee = drag.mode {
+                let path = NSBezierPath(rect: drag.current)
+                path.lineWidth = 1
+                path.setLineDash([4, 2], count: 2, phase: 0)
+                NSColor.controlAccentColor.setStroke(); path.stroke()
+                NSColor.controlAccentColor.withAlphaComponent(0.06).setFill(); path.fill()
+            }
             if let ins = coordinator.insertDrag {
                 let r = CGRect(x: min(ins.start.x, ins.current.x), y: min(ins.start.y, ins.current.y),
                                width: abs(ins.current.x - ins.start.x), height: abs(ins.current.y - ins.start.y))
@@ -1741,6 +1830,13 @@ final class InspectOverlayView: NSView {
                             NSColor.controlAccentColor.setStroke(); dot.lineWidth = 1; dot.stroke()
                         }
                     }
+                }
+                for member in selection.members {
+                    let r = coordinator.documentRect(for: member.bounds, layout: layout, zoom: zoom)
+                    let outline = NSBezierPath(rect: r.insetBy(dx: -0.5, dy: -0.5))
+                    outline.lineWidth = 1
+                    NSColor.controlAccentColor.withAlphaComponent(0.7).setStroke()
+                    outline.stroke()
                 }
                 if let drag = coordinator.arrangeDrag, drag.current != drag.original {
                     if let snap = coordinator.snapshot(ofDocumentRect: drag.original, pageIndex: selection.pageIndex) {

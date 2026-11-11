@@ -166,6 +166,8 @@ final class PDFDocumentSession {
             case replaceImage(objectIndex: Int, imageData: Data)
             /// Add or remove a vertex of a path.
             case pathEdit(objectIndex: Int, edit: PDFiumDocument.PathEdit)
+            /// Several items moved/resized/deleted together, chained into one update.
+            indirect case group([Target])
         }
         let pageIndex: Int
         let target: Target
@@ -273,6 +275,28 @@ final class PDFDocumentSession {
         let space = await pageSpace(request.pageIndex)
         let transform = userTransform(request.transform, space)
         switch request.target {
+        case .group(let targets):
+            // Objects first in one splice, then each text block; every step is verified.
+            var bytes = data
+            let objectIndices = targets.flatMap { if case .objects(let i) = $0 { return i } else { return [] } }
+            if !objectIndices.isEmpty {
+                let part = ArrangeRequest(pageIndex: request.pageIndex, target: .objects(objectIndices), transform: request.transform,
+                                          restyle: request.restyle, delete: request.delete)
+                switch await applyArrange(data: bytes, request: part) {
+                case .applied(let d): bytes = d
+                case .failed(let m): return .failed(m)
+                }
+            }
+            for target in targets {
+                guard case .unit = target else { continue }
+                let part = ArrangeRequest(pageIndex: request.pageIndex, target: target, transform: request.transform,
+                                          restyle: request.restyle, delete: request.delete)
+                switch await applyArrange(data: bytes, request: part) {
+                case .applied(let d): bytes = d
+                case .failed(let m): return .failed(m)
+                }
+            }
+            return .applied(bytes)
         case .objects(let indices):
             let outcome = try? await PDFiumActor.run { () -> PDFiumDocument.ObjectSpliceOutcome? in
                 let doc = try PDFiumDocument(data: data, password: password)
