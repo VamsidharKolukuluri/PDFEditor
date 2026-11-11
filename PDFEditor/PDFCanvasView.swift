@@ -235,13 +235,16 @@ struct PDFCanvasView: NSViewRepresentable {
         func apply(mode: ZoomMode, zoom: CGFloat, jumpTarget: Int?, pageCount: Int, inspect: Bool, revision: Int,
                    arrange: Bool = false, selectionCleared: Bool = false) {
             setArrangeEnabled(arrange)
-            if selectionCleared, selection != nil, arrangeDrag == nil { setSelection(nil) }
+            if selectionCleared, selection != nil, arrangeDrag == nil {
+                Self.arrangeLog.debug("selection cleared by viewer state")
+                setSelection(nil)
+            }
             if pageCount != lastPageCount {
                 reload()
             } else if revision != lastRevision {
                 // Document bytes changed (edit/undo/revert): drop caches and re-render.
                 // A selection we weren't expecting to re-find (undo, revert) is stale.
-                if pendingReselect == nil, selection != nil { setSelection(nil) }
+                if pendingReselect == nil, selection != nil { Self.arrangeLog.debug("selection cleared: revision changed without a pending reselect"); setSelection(nil) }
                 lastRevision = revision
                 models.removeAll()
                 invalidateRenders()
@@ -386,7 +389,7 @@ struct PDFCanvasView: NSViewRepresentable {
                     viewer.zoomMode = .fitWidth
                 case "models":
                     let summary = models.keys.sorted().map { "\($0):\(models[$0]?.units.count ?? -1)u" }.joined(separator: " ")
-                    log.debug("models loaded: [\(summary, privacy: .public)] pages=\(self.pageViews.count, privacy: .public) state=\(String(describing: self.session.state), privacy: .public)")
+                    log.debug("models loaded: [\(summary, privacy: .public)] pages=\(self.pageViews.count, privacy: .public) state=\(String(describing: self.session.state), privacy: .public) selection=\(self.selection?.title ?? "none", privacy: .public) indices=\(String(describing: self.selection?.objectIndices ?? []), privacy: .public) pending=\(self.pendingReselect != nil, privacy: .public)")
                 case "arrange":
                     viewer.arrangeMode = argument != "off"
                 case "insert":
@@ -666,8 +669,9 @@ struct PDFCanvasView: NSViewRepresentable {
         private(set) var arrangeEnabled = false
         private(set) var selection: ArrangeSelection?
         private(set) var arrangeHoverRect: CGRect?
-        /// Where the selection should be found again once the page reloads.
-        private var pendingReselect: (pageIndex: Int, bounds: EdgeRect)?
+        /// Where the selection should be found again once the page reloads, and
+        /// which revision the request was made against (reselection waits for the next).
+        private var pendingReselect: (pageIndex: Int, bounds: EdgeRect, revision: Int)?
 
         struct ArrangeDrag {
             enum Mode {
@@ -803,7 +807,7 @@ struct PDFCanvasView: NSViewRepresentable {
         func deleteSelectedVertex() -> Bool {
             guard pointEditing, let v = selectedVertex, let sel = selection else { return false }
             selectedVertex = nil
-            pendingReselect = (sel.pageIndex, sel.bounds)
+            pendingReselect = (sel.pageIndex, sel.bounds, lastRevision)
             let keep = pointEditing
             onArrange?(PDFDocumentSession.ArrangeRequest(pageIndex: sel.pageIndex, target: .pathEdit(objectIndex: v.objectIndex, edit: .remove(point: v.index))))
             pointEditing = keep
@@ -944,7 +948,7 @@ struct PDFCanvasView: NSViewRepresentable {
                let edge = nearestEdge(toDocumentPoint: p, layout: layout) {
                 // ⌥-click on an edge adds a vertex there.
                 let page = pagePoint(fromDocumentPoint: p, layout: layout)
-                pendingReselect = (sel.pageIndex, sel.bounds)
+                pendingReselect = (sel.pageIndex, sel.bounds, lastRevision)
                 let keep = pointEditing
                 onArrange?(PDFDocumentSession.ArrangeRequest(pageIndex: sel.pageIndex, target: .pathEdit(objectIndex: edge.objectIndex, edit: .insert(afterPoint: edge.afterPoint, x: page.x, y: page.y))))
                 pointEditing = keep
@@ -1074,7 +1078,7 @@ struct PDFCanvasView: NSViewRepresentable {
                 let zoom = Double(currentZoom)
                 let delta = vertical ? Double(p.x - drag.start.x) / zoom : -Double(p.y - drag.start.y) / zoom
                 guard abs(delta) > 0.25 else { return }
-                pendingReselect = (sel.pageIndex, sel.bounds)
+                pendingReselect = (sel.pageIndex, sel.bounds, lastRevision)
                 onArrange?(PDFDocumentSession.ArrangeRequest(pageIndex: sel.pageIndex,
                                                              target: .rule(objectIndices: sel.objectIndices, vertical: vertical, at: position, delta: delta)))
                 return
@@ -1082,7 +1086,7 @@ struct PDFCanvasView: NSViewRepresentable {
                 let target = pagePoint(fromDocumentPoint: p, layout: layout)
                 guard let original = selectionPoints[objectIndex]?.first(where: { $0.index == index }),
                       hypot(original.x - target.x, original.y - target.y) > 0.25 else { return }
-                pendingReselect = (sel.pageIndex, sel.bounds)
+                pendingReselect = (sel.pageIndex, sel.bounds, lastRevision)
                 let keepEditing = pointEditing
                 onArrange?(PDFDocumentSession.ArrangeRequest(pageIndex: sel.pageIndex, target: .points(objectIndex: objectIndex, moves: [index: (target.x, target.y)])))
                 pointEditing = keepEditing
@@ -1118,7 +1122,7 @@ struct PDFCanvasView: NSViewRepresentable {
             var updated = sel
             updated.bounds = newBounds
             updated.members = sel.members.map { var m = $0; m.bounds = Self.moved($0.bounds, by: transform); return m }
-            pendingReselect = (sel.pageIndex, sel.members.isEmpty ? newBounds : Self.moved(sel.all[0].bounds, by: transform))
+            pendingReselect = (sel.pageIndex, sel.members.isEmpty ? newBounds : Self.moved(sel.all[0].bounds, by: transform), lastRevision)
             setSelection(updated)
             onArrange?(PDFDocumentSession.ArrangeRequest(pageIndex: sel.pageIndex, target: target, transform: transform))
         }
@@ -1159,7 +1163,7 @@ struct PDFCanvasView: NSViewRepresentable {
             }
             insertTool = nil
             viewer.insertTool = nil
-            pendingReselect = (layout.index, EdgeRect(minX: rect.minX, minY: rect.minY, maxX: rect.maxX, maxY: rect.maxY))
+            pendingReselect = (layout.index, EdgeRect(minX: rect.minX, minY: rect.minY, maxX: rect.maxX, maxY: rect.maxY), lastRevision)
             selection = ArrangeSelection(pageIndex: layout.index, kind: tool == .text ? .text : (tool == .rectangle || tool == .line ? .shape : .image),
                                          objectIndices: [], bounds: EdgeRect(minX: rect.minX, minY: rect.minY, maxX: rect.maxX, maxY: rect.maxY))
             onInsert?(PDFDocumentSession.InsertRequest(pageIndex: layout.index, kind: kind))
@@ -1183,18 +1187,20 @@ struct PDFCanvasView: NSViewRepresentable {
 
         func clearSelection() { setSelection(nil) }
 
-        /// ⌘D: copies of the selection, offset by 12 pt, which become the selection.
+        /// ⌘D: copies of the selection, offset by 20 pt right and down (far enough
+        /// that a copied text line isn't read as a second line of the original),
+        /// which become the selection.
         func duplicateSelection() {
             guard let sel = selection else { return }
-            let offset = Matrix(a: 1, b: 0, c: 0, d: 1, e: 12, f: -12)
+            let offset = Matrix(a: 1, b: 0, c: 0, d: 1, e: 20, f: -20)
             var copy = sel
             copy.bounds = Self.moved(sel.bounds, by: offset)
             copy.members = sel.members.map { var m = $0; m.bounds = Self.moved($0.bounds, by: offset); return m }
             copy.objectIndices = []; copy.unit = nil
             copy.members = copy.members.map { var m = $0; m.objectIndices = []; m.unit = nil; return m }
-            pendingReselect = (sel.pageIndex, Self.moved(sel.all[0].bounds, by: offset))
+            pendingReselect = (sel.pageIndex, Self.moved(sel.all[0].bounds, by: offset), lastRevision)
             setSelection(copy)
-            onArrange?(PDFDocumentSession.ArrangeRequest(pageIndex: sel.pageIndex, target: .duplicate(sel.all.map { Self.target(for: $0) }, dx: 12, dy: -12)))
+            onArrange?(PDFDocumentSession.ArrangeRequest(pageIndex: sel.pageIndex, target: .duplicate(sel.all.map { Self.target(for: $0) }, dx: 20, dy: -20)))
         }
 
         func cancelInsertTool() {
@@ -1209,7 +1215,10 @@ struct PDFCanvasView: NSViewRepresentable {
         private func reselectAfterReload() {
             guard let pending = pendingReselect, var sel = selection, sel.pageIndex == pending.pageIndex,
                   let model = models[pending.pageIndex] else { return }
+            // Only against the reloaded page: a refresh already in flight still holds the old models.
+            guard lastRevision != pending.revision else { return }
             pendingReselect = nil
+            Self.arrangeLog.debug("reselect \(sel.title, privacy: .public) near \(String(describing: pending.bounds), privacy: .public)")
             if !sel.members.isEmpty {
                 // Groups: find each member again by its (already moved) box.
                 func resolve(_ item: ArrangeSelection) -> ArrangeSelection? {
