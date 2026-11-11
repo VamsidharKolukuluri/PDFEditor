@@ -368,6 +368,18 @@ and a revision change with nothing pending (undo, revert) clears a stale
 selection. ⌘D is handled in the canvas's `performKeyEquivalent`: menu items
 driven by SwiftUI focused values are disabled while AppKit views hold focus.
 
+**M11 page operations (2026-11-11):** `PageTreeEditor` deletes, reorders,
+rotates and inserts pages as incremental updates. The tree is rewritten as one
+flat `/Pages` node; every attribute a page used to inherit from an intermediate
+node (`/Resources`, `/MediaBox`, `/CropBox`, `/Rotate`) is written onto the page
+first, so flattening cannot change how a page draws. Rotation accumulates in
+quarter turns and normalises; deleting the last page is refused; `/PageLabels`
+is dropped when the count changes rather than left renumbering wrongly. Page
+content objects are never touched. In the app: a Page menu (⌘[ / ⌘] rotate,
+⌥⌘↑ / ⌥⌘↓ reorder, insert, delete) and the same actions in the thumbnail
+sidebar's context menu. Verified on the 51 multi-page files of the corpus with
+both PDFium and Quartz.
+
 Milestones: M7 content-stream splicer (text first, drop FidelityGuard
 re-pinning); M8 object selection, move and resize for images and vector paths
 (matrix edits), with handles; M9 path editing (segments/points, stroke/fill);

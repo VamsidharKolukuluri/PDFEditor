@@ -7,6 +7,12 @@ struct ThumbnailSidebar: View {
     let session: PDFDocumentSession
     @Bindable var viewer: ViewerState
 
+    /// Page commands act on the current page, so point it at the row first.
+    private func run(_ command: ViewerState.PageCommand, on index: Int) {
+        viewer.currentPage = index
+        viewer.pendingPageCommand = command
+    }
+
     var body: some View {
         ScrollViewReader { proxy in
             List(0..<session.pageCount, id: \.self, selection: Binding(
@@ -22,6 +28,17 @@ struct ThumbnailSidebar: View {
                 .listRowSeparator(.hidden)
                 .onTapGesture { viewer.jumpTarget = index }
                 .accessibilityLabel(Text("Page \(index + 1)"))
+                .contextMenu {
+                    Button("Rotate Left") { run(.rotateLeft, on: index) }
+                    Button("Rotate Right") { run(.rotateRight, on: index) }
+                    Divider()
+                    Button("Insert Blank Page After") { run(.insertBlankAfter, on: index) }
+                    Button("Move Up") { run(.moveUp, on: index) }.disabled(index == 0)
+                    Button("Move Down") { run(.moveDown, on: index) }.disabled(index == session.pageCount - 1)
+                    Divider()
+                    Button("Delete Page", role: .destructive) { run(.delete, on: index) }
+                        .disabled(session.pageCount <= 1)
+                }
             }
             .listStyle(.sidebar)
             .onChange(of: viewer.currentPage) { _, page in

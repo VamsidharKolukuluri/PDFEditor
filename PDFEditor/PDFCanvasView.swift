@@ -396,6 +396,18 @@ struct PDFCanvasView: NSViewRepresentable {
                     log.debug("models loaded: [\(summary, privacy: .public)] pages=\(self.pageViews.count, privacy: .public) state=\(String(describing: self.session.state), privacy: .public) selection=\(self.selection?.title ?? "none", privacy: .public) indices=\(String(describing: self.selection?.objectIndices ?? []), privacy: .public) pending=\(self.pendingReselect != nil, privacy: .public)")
                 case "arrange":
                     viewer.arrangeMode = argument != "off"
+                case "pagecmd":
+                    switch argument {
+                    case "rotateLeft": viewer.pendingPageCommand = .rotateLeft
+                    case "rotateRight": viewer.pendingPageCommand = .rotateRight
+                    case "delete": viewer.pendingPageCommand = .delete
+                    case "insert": viewer.pendingPageCommand = .insertBlankAfter
+                    case "moveUp": viewer.pendingPageCommand = .moveUp
+                    case "moveDown": viewer.pendingPageCommand = .moveDown
+                    default: break
+                    }
+                case "page":
+                    viewer.jumpTarget = Int(argument) ?? 0
                 case "arrangecmd":
                     viewer.pendingArrangeCommand = argument == "delete" ? .delete : .duplicate
                 case "insert":

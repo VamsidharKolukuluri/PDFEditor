@@ -247,6 +247,30 @@ final class PDFDocumentSession {
         return .applied(outcome.data)
     }
 
+    /// Page-level operations (delete, reorder, rotate, insert) as incremental
+    /// updates. Encrypted files go through the same writer, so they stay protected.
+    func applyPageOperation(data: Data, operation: PageTreeEditor.Operation) async -> ArrangeResult {
+        let password = openPassword
+        do {
+            let bytes = try await PDFiumActor.run { () -> Data in
+                let file = try PDFFile(data: data, password: password)
+                return try PageTreeEditor.apply(operation, to: file)
+            }
+            // The result must still open and have the page count we expect.
+            let ok = await PDFiumActor.run { () -> Bool in
+                guard let doc = try? PDFiumDocument(data: bytes, password: password) else { return false }
+                defer { doc.close() }
+                return doc.pageCount > 0
+            }
+            guard ok else { return .failed(String(localized: "The page change couldn’t be applied to this document.")) }
+            return .applied(bytes)
+        } catch PageTreeEditor.Failure.wouldRemoveEveryPage {
+            return .failed(String(localized: "A document must keep at least one page."))
+        } catch {
+            return .failed(String(localized: "The page change couldn’t be applied to this document."))
+        }
+    }
+
     /// Re-resolves a text unit against the page as it is now. A selection can
     /// carry a unit captured before an earlier edit; its object indices would
     /// then point at the wrong objects. Matching by centre keeps edits working

@@ -20,6 +20,7 @@ struct CorpusTests {
         var files = 0, parsed = 0, reconstructed = 0, encrypted = 0, unsupported = 0
         var textTried = 0, textApplied = 0, objectTried = 0, objectApplied = 0
         var quartzChecked = 0
+        var pageOpsTried = 0, pageOpsApplied = 0
         var declines: [String: Int] = [:]
     }
 
@@ -110,6 +111,36 @@ struct CorpusTests {
                 }
             }
 
+            // 3b. Page operations: rotate page 1, then delete it (multi-page only).
+            if pdfiumPages > 1, let file = try? PDFFile(data: data) {
+                tally.pageOpsTried += 1
+                do {
+                    let rotated = try PageTreeEditor.apply(.rotate(IndexSet(integer: 0), quarterTurns: 1), to: file)
+                    #expect(rotated.starts(with: data), "\(name): page rotate rewrote the original bytes")
+                    let deleted = try PageTreeEditor.apply(.delete(IndexSet(integer: 0)), to: try PDFFile(data: rotated))
+                    let counts = try await PDFiumActor.run { () -> (Int, Int) in
+                        let a = try PDFiumDocument(data: rotated); defer { a.close() }
+                        let b = try PDFiumDocument(data: deleted); defer { b.close() }
+                        return (a.pageCount, b.pageCount)
+                    }
+                    #expect(counts.0 == pdfiumPages, "\(name): rotate changed the page count")
+                    #expect(counts.1 == pdfiumPages - 1, "\(name): delete removed \(pdfiumPages - counts.1) pages")
+                    if Self.quartzAccepts(data, pages: pdfiumPages) {
+                        #expect(Self.quartzAccepts(rotated, pages: pdfiumPages), "\(name): Quartz can't read the rotated file")
+                        #expect(Self.quartzAccepts(deleted, pages: pdfiumPages - 1), "\(name): Quartz can't read the file with a page removed")
+                    }
+                    // The pages that remain must still carry their own size.
+                    let after = try PDFFile(data: deleted)
+                    for page in try after.pages().prefix(5) {
+                        let box = after.resolve(page.dict["MediaBox"] ?? .null).arrayValue?.compactMap { $0.doubleValue }
+                        #expect((box?.count ?? 0) == 4, "\(name): a page lost its MediaBox")
+                    }
+                    tally.pageOpsApplied += 1
+                } catch {
+                    tally.declines["pageOps: \(error)", default: 0] += 1
+                }
+            }
+
             // 4. Moving a real non-text object (image, shape part or form) of page 0.
             let objectCount = try await PDFiumActor.run { () -> Int in
                 let doc = try PDFiumDocument(data: data); defer { doc.close() }
@@ -145,7 +176,7 @@ struct CorpusTests {
         print("""
         CORPUS files=\(tally.files) parsed=\(tally.parsed) reconstructed=\(tally.reconstructed) \
         encrypted=\(tally.encrypted) pdfiumRejected=\(tally.unsupported)
-        CORPUS text \(tally.textApplied)/\(tally.textTried)  objects \(tally.objectApplied)/\(tally.objectTried)  quartzVerified=\(tally.quartzChecked)
+        CORPUS text \(tally.textApplied)/\(tally.textTried)  objects \(tally.objectApplied)/\(tally.objectTried)  pages \(tally.pageOpsApplied)/\(tally.pageOpsTried)  quartzVerified=\(tally.quartzChecked)
         CORPUS declines \(tally.declines.sorted { $0.value > $1.value }.prefix(12).map { "\($0.key)×\($0.value)" }.joined(separator: " | "))
         """)
         #expect(tally.files > 0)

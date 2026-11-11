@@ -46,6 +46,12 @@ final class ViewerState {
     /// The selected object in Arrange mode (shown in the toolbar/style panel).
     var selection: ArrangeSelection?
 
+    enum PageCommand: Equatable {
+        case rotateLeft, rotateRight, delete, insertBlankAfter, moveUp, moveDown
+    }
+    /// A page-level command from the menu or sidebar, applied to `currentPage`.
+    var pendingPageCommand: PageCommand?
+
     enum ArrangeCommand: Equatable { case duplicate, delete }
     /// A menu command for the Arrange selection; the canvas performs and clears it.
     var pendingArrangeCommand: ArrangeCommand?

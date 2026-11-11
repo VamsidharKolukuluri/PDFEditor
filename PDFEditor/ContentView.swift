@@ -1,4 +1,5 @@
 import EditorCore
+import PDFSyntax
 import PDFiumKit
 import SwiftUI
 import os
@@ -50,6 +51,9 @@ struct DocumentView: View {
                 NSDocumentController.shared.openDocument(withContentsOf: url, display: true) { _, _, _ in }
             }
             return !pdfs.isEmpty
+        }
+        .onChange(of: viewer.pendingPageCommand) { _, command in
+            if let command { performPageCommand(command) }
         }
         .task(id: document.data) {
             await session.open(data: document.data, password: document.password)
@@ -156,6 +160,55 @@ struct DocumentView: View {
             return
         }
         perform(request)
+    }
+
+    /// Page menu: rotate, delete, insert, reorder — one undoable step each.
+    private func performPageCommand(_ command: ViewerState.PageCommand) {
+        viewer.pendingPageCommand = nil
+        let page = viewer.currentPage
+        let count = session.pageCount
+        let operation: PageTreeEditor.Operation
+        switch command {
+        case .rotateLeft: operation = .rotate(IndexSet(integer: page), quarterTurns: -1)
+        case .rotateRight: operation = .rotate(IndexSet(integer: page), quarterTurns: 1)
+        case .delete: operation = .delete(IndexSet(integer: page))
+        case .insertBlankAfter: operation = .insertBlank(at: page + 1, like: page)
+        case .moveUp, .moveDown:
+            let target = command == .moveUp ? page - 1 : page + 1
+            guard target >= 0, target < count else { return }
+            var order = Array(0..<count)
+            order.swapAt(page, target)
+            operation = .reorder(order)
+        }
+        let current = document.data
+        Task {
+            switch await session.applyPageOperation(data: current, operation: operation) {
+            case .applied(let newData):
+                guard newData != current else { return }
+                Logger(subsystem: "com.example.pdfeditor", category: "Edit")
+                    .debug("page command \(String(describing: command), privacy: .public) (+\(newData.count - current.count) bytes)")
+                undoManager?.levelsOfUndo = UndoBudget.levels(forDocumentBytes: newData.count)
+                document.setData(newData, undoManager: undoManager, actionName: Self.pageActionName(command))
+                switch command {
+                case .delete: viewer.jumpTarget = min(page, max(0, count - 2))
+                case .insertBlankAfter: viewer.jumpTarget = page + 1
+                case .moveUp: viewer.jumpTarget = max(0, page - 1)
+                case .moveDown: viewer.jumpTarget = min(count - 1, page + 1)
+                default: break
+                }
+            case .failed(let message):
+                show(EditNotice(message: message, offersUndo: false))
+            }
+        }
+    }
+
+    private static func pageActionName(_ command: ViewerState.PageCommand) -> String {
+        switch command {
+        case .rotateLeft, .rotateRight: String(localized: "Rotate Page")
+        case .delete: String(localized: "Delete Page")
+        case .insertBlankAfter: String(localized: "Insert Page")
+        case .moveUp, .moveDown: String(localized: "Move Page")
+        }
     }
 
     /// Insert menu: new text / shape / image, as one undoable step.

@@ -45,6 +45,20 @@ struct ViewerCommands: Commands {
             Button("Delete Selection") { viewer?.pendingArrangeCommand = .delete }
                 .disabled(viewer?.selection == nil)
         }
+        CommandMenu("Page") {
+            Button("Rotate Left") { viewer?.pendingPageCommand = .rotateLeft }
+                .keyboardShortcut("[", modifiers: .command)
+            Button("Rotate Right") { viewer?.pendingPageCommand = .rotateRight }
+                .keyboardShortcut("]", modifiers: .command)
+            Divider()
+            Button("Insert Blank Page") { viewer?.pendingPageCommand = .insertBlankAfter }
+            Button("Delete Page") { viewer?.pendingPageCommand = .delete }
+            Divider()
+            Button("Move Page Up") { viewer?.pendingPageCommand = .moveUp }
+                .keyboardShortcut(.upArrow, modifiers: [.command, .option])
+            Button("Move Page Down") { viewer?.pendingPageCommand = .moveDown }
+                .keyboardShortcut(.downArrow, modifiers: [.command, .option])
+        }
         CommandGroup(replacing: .help) {
             Button("Editing Guide") { EditingGuideWindow.show() }
                 .keyboardShortcut("?", modifiers: .command)
