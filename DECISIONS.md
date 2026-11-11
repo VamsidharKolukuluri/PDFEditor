@@ -405,6 +405,18 @@ script that needs shaping or reordering — Arabic, Hebrew, Syriac, Thaana, NKo
 and the Indic scripts — are now marked not editable with the script named, the
 same way rotated text is. They can still be moved, scaled and deleted.
 
+**M12 page import (2026-11-11):** `PageImporter` copies pages from one document
+into another. Every object a page reaches — content streams, fonts, images,
+colour spaces, form XObjects — is copied with a fresh number and its references
+rewritten; a map from source object number to new reference means an object two
+pages share is copied once, and a reserved placeholder breaks reference cycles.
+Attributes the page inherited in its old tree are written onto it, and the
+destination's own objects are never touched, so its pages keep their bytes.
+Verified by importing page 1 of each of 120 real PDFs into a three-page target:
+120/120 merged, all readable by Quartz, imported text intact. In the app:
+File › Insert Pages from PDF… inserts the chosen document's pages after the
+current one as one undoable step.
+
 Milestones: M7 content-stream splicer (text first, drop FidelityGuard
 re-pinning); M8 object selection, move and resize for images and vector paths
 (matrix edits), with handles; M9 path editing (segments/points, stroke/fill);

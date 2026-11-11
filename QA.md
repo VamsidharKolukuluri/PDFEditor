@@ -4,7 +4,7 @@
 
 ### Engine (`Scripts/test-packages.sh`)
 
-135 tests (several parameterized) passing, zero warnings, Swift 6 strict
+138 tests (several parameterized) passing, zero warnings, Swift 6 strict
 concurrency. Repeated full runs are stable.
 
 | Brief test | What is checked | Status |
@@ -46,6 +46,7 @@ concurrency. Repeated full runs are stable.
 | Complex scripts | Arabic, Hebrew, Devanagari and Tamil are named and not offered for editing; Latin, Greek, Cyrillic, CJK and Thai stay editable | ✅ |
 | Page updates stay small | A no-op reorder adds < 400 bytes; rotating one page touches that page, not every page | ✅ |
 | Z-order | An image moves to the last object and back to the first, keeping its position, with the text untouched | ✅ |
+| Page import | A page carries its fonts, content and inherited size into another document; objects shared by two imported pages are copied once; a missing page index is refused | ✅ |
 | PDFSyntax | Lexer/parser, Flate round trip, PNG predictor, ASCII filters, pages + content via xref table and xref stream (object streams), broken-xref reconstruction, incremental update on both xref styles | ✅ |
 | Consecutive cells | Editing R3C1, R3C2, R3C3 one after another all apply (PDFium's generated trailing space is not a coverage failure) | ✅ |
 | Fidelity | Header band colour and coloured text survive an edit | ✅ |
@@ -131,6 +132,7 @@ InDesign, Quartz, LaTeX and Distiller producers):
 | Text edits applied with verification | 112 / 114 (the two refusals: no available font could draw the new characters) |
 | Object moves applied with verification | 234 / 234 |
 | Page rotate + delete applied (multi-page files) | 98 / 98, MediaBox preserved |
+| Page 1 imported into another document | 120 / 120 (first 120 files), Quartz-verified, text intact |
 | Edited files re-read and rendered by Quartz | all (112 cross-checked) |
 | Crashes, hangs, unverified writes | 0 |
 

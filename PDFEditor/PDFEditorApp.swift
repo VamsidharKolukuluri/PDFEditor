@@ -51,6 +51,10 @@ struct ViewerCommands: Commands {
                 .keyboardShortcut("[", modifiers: [.command, .shift])
                 .disabled(viewer?.selection == nil)
         }
+        CommandGroup(after: .newItem) {
+            Button("Insert Pages from PDF…") { viewer?.pendingPageImport = true }
+                .disabled(viewer == nil)
+        }
         CommandMenu("Page") {
             Button("Rotate Left") { viewer?.pendingPageCommand = .rotateLeft }
                 .keyboardShortcut("[", modifiers: .command)

@@ -38,6 +38,8 @@ geometry, with CoreText for font matching.
 - Rotated pages: everything can be moved, resized, restyled or deleted; text on
   them is read-only for now, as is text in scripts that need shaping or
   reordering (Arabic, Hebrew, the Indic scripts) — the app says so on hover.
+- **Merge:** File › Insert Pages from PDF… copies another document's pages in,
+  with their fonts and images, after the current page.
 - **Pages:** the Page menu (or right-click a thumbnail) rotates (⌘[ / ⌘]), reorders
   (⌥⌘↑ / ⌥⌘↓), inserts a blank page and deletes — all as incremental updates.
 - **Order:** ⇧⌘] brings the selection to the front, ⇧⌘[ sends it to the back.

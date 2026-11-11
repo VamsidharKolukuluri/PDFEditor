@@ -21,6 +21,7 @@ struct CorpusTests {
         var textTried = 0, textApplied = 0, objectTried = 0, objectApplied = 0
         var quartzChecked = 0
         var pageOpsTried = 0, pageOpsApplied = 0
+        var importTried = 0, importApplied = 0
         var declines: [String: Int] = [:]
     }
 
@@ -40,6 +41,25 @@ struct CorpusTests {
         ctx.drawPDFPage(page)
         return ctx.makeImage() != nil
     }
+
+    /// A small three-page document every imported page is merged into.
+    static let importTarget: Data = {
+        var out = Data()
+        out.append(Data("%PDF-1.4\n".utf8))
+        var offsets: [Int: Int] = [:]
+        func object(_ n: Int, _ body: String) { offsets[n] = out.count; out.append(Data("\(n) 0 obj\n\(body)\nendobj\n".utf8)) }
+        object(1, "<< /Type /Catalog /Pages 2 0 R >>")
+        object(2, "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 300 200] >>")
+        for n in 3...5 { object(n, "<< /Type /Page /Parent 2 0 R /Contents 6 0 R /Resources << >> >>") }
+        let content = "0 0 1 rg 10 10 100 50 re f"
+        offsets[6] = out.count
+        out.append(Data("6 0 obj\n<< /Length \(content.utf8.count) >>\nstream\n\(content)\nendstream\nendobj\n".utf8))
+        let xref = out.count
+        out.append(Data("xref\n0 7\n0000000000 65535 f \n".utf8))
+        for n in 1...6 { out.append(Data(String(format: "%010d 00000 n \n", offsets[n] ?? 0).utf8)) }
+        out.append(Data("trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n\(xref)\n%%EOF\n".utf8))
+        return out
+    }()
 
     @Test
     func realWorldCorpus() async throws {
@@ -141,6 +161,31 @@ struct CorpusTests {
                 }
             }
 
+            // 3c. Import this file's first page into a different document.
+            if let source = try? PDFFile(data: data), let destination = try? PDFFile(data: Self.importTarget) {
+                tally.importTried += 1
+                do {
+                    let merged = try PageImporter.importing(pages: [0], from: source, into: destination, at: 1)
+                    #expect(merged.starts(with: Self.importTarget), "\(name): import rewrote the destination")
+                    let (pages, chars) = try await PDFiumActor.run { () -> (Int, Int) in
+                        let doc = try PDFiumDocument(data: merged); defer { doc.close() }
+                        return (doc.pageCount, doc.extractPage(at: 1).chars.count)
+                    }
+                    #expect(pages == 4, "\(name): merged document has \(pages) pages")
+                    #expect(Self.quartzAccepts(merged, pages: 4), "\(name): Quartz can't read the merged file")
+                    // The imported page should carry its content: if the source
+                    // page had text, the copy has text too.
+                    let sourceChars = try await PDFiumActor.run { () -> Int in
+                        let doc = try PDFiumDocument(data: data); defer { doc.close() }
+                        return doc.extractPage(at: 0).chars.count
+                    }
+                    if sourceChars > 0 { #expect(chars > 0, "\(name): the imported page lost its text") }
+                    tally.importApplied += 1
+                } catch {
+                    tally.declines["import: \(error)", default: 0] += 1
+                }
+            }
+
             // 4. Moving a real non-text object (image, shape part or form) of page 0.
             let objectCount = try await PDFiumActor.run { () -> Int in
                 let doc = try PDFiumDocument(data: data); defer { doc.close() }
@@ -176,7 +221,7 @@ struct CorpusTests {
         print("""
         CORPUS files=\(tally.files) parsed=\(tally.parsed) reconstructed=\(tally.reconstructed) \
         encrypted=\(tally.encrypted) pdfiumRejected=\(tally.unsupported)
-        CORPUS text \(tally.textApplied)/\(tally.textTried)  objects \(tally.objectApplied)/\(tally.objectTried)  pages \(tally.pageOpsApplied)/\(tally.pageOpsTried)  quartzVerified=\(tally.quartzChecked)
+        CORPUS text \(tally.textApplied)/\(tally.textTried)  objects \(tally.objectApplied)/\(tally.objectTried)  pages \(tally.pageOpsApplied)/\(tally.pageOpsTried)  import \(tally.importApplied)/\(tally.importTried)  quartzVerified=\(tally.quartzChecked)
         CORPUS declines \(tally.declines.sorted { $0.value > $1.value }.prefix(12).map { "\($0.key)×\($0.value)" }.joined(separator: " | "))
         """)
         #expect(tally.files > 0)

@@ -18,6 +18,8 @@ struct PDFCanvasView: NSViewRepresentable {
     var onArrange: ((PDFDocumentSession.ArrangeRequest) -> Void)? = nil
     /// Called when the Insert tool places new content.
     var onInsert: ((PDFDocumentSession.InsertRequest) -> Void)? = nil
+    /// Called to insert the pages of another PDF (used by the debug script).
+    var onImportPages: ((Data, Int) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(session: session, viewer: viewer)
@@ -46,6 +48,7 @@ struct PDFCanvasView: NSViewRepresentable {
         context.coordinator.onEdit = onEdit
         context.coordinator.onArrange = onArrange
         context.coordinator.onInsert = onInsert
+        context.coordinator.onImportPages = onImportPages
         context.coordinator.onMagnify = { [weak coordinator = context.coordinator] factor in
             coordinator?.applyMagnification(factor)
         }
@@ -396,6 +399,13 @@ struct PDFCanvasView: NSViewRepresentable {
                     log.debug("models loaded: [\(summary, privacy: .public)] pages=\(self.pageViews.count, privacy: .public) state=\(String(describing: self.session.state), privacy: .public) selection=\(self.selection?.title ?? "none", privacy: .public) indices=\(String(describing: self.selection?.objectIndices ?? []), privacy: .public) pending=\(self.pendingReselect != nil, privacy: .public)")
                 case "arrange":
                     viewer.arrangeMode = argument != "off"
+                case "importpages":
+                    // Debug aid: import every page of the given file after the current one.
+                    guard let bytes = try? Data(contentsOf: URL(fileURLWithPath: argument)) else {
+                        log.debug("no file at '\(argument, privacy: .public)'"); continue
+                    }
+                    let at = viewer.currentPage + 1
+                    onImportPages?(bytes, at)
                 case "pagecmd":
                     switch argument {
                     case "rotateLeft": viewer.pendingPageCommand = .rotateLeft
@@ -699,6 +709,8 @@ struct PDFCanvasView: NSViewRepresentable {
 
         var onArrange: ((PDFDocumentSession.ArrangeRequest) -> Void)?
         var onInsert: ((PDFDocumentSession.InsertRequest) -> Void)?
+        /// Debug-script hook for File › Insert Pages from PDF….
+        var onImportPages: ((Data, Int) -> Void)?
         /// The Insert tool armed from the toolbar; the next click/drag places it.
         var insertTool: ViewerState.InsertTool? {
             didSet { if insertTool != oldValue { inspectOverlay?.needsDisplay = true } }

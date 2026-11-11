@@ -55,6 +55,9 @@ final class ViewerState {
     /// A new page order from dragging thumbnails; the document applies and clears it.
     var pendingPageOrder: [Int]?
 
+    /// Set by File › Insert Pages from PDF…; the document performs and clears it.
+    var pendingPageImport: Bool = false
+
     enum ArrangeCommand: Equatable { case duplicate, delete, bringToFront, sendToBack }
     /// A menu command for the Arrange selection; the canvas performs and clears it.
     var pendingArrangeCommand: ArrangeCommand?

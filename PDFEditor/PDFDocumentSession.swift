@@ -274,6 +274,41 @@ final class PDFDocumentSession {
         }
     }
 
+    /// How many pages a PDF in memory has (for messages and undo names).
+    func pageCountOf(_ data: Data) async -> Int {
+        await PDFiumActor.run {
+            guard let doc = try? PDFiumDocument(data: data) else { return 0 }
+            defer { doc.close() }
+            return doc.pageCount
+        }
+    }
+
+    /// Inserts every page of another PDF after `index`. The source file is only
+    /// read; the destination keeps its own bytes and gains an update.
+    func applyPageImport(data: Data, sourceData: Data, sourcePassword: String? = nil, at index: Int) async -> ArrangeResult {
+        let password = openPassword
+        do {
+            let result = try await PDFiumActor.run { () -> (Data, Int) in
+                let source = try PDFFile(data: sourceData, password: sourcePassword)
+                let destination = try PDFFile(data: data, password: password)
+                let count = try source.pages().count
+                let bytes = try PageImporter.importing(pages: Array(0..<count), from: source, into: destination, at: index)
+                return (bytes, count)
+            }
+            let ok = await PDFiumActor.run { () -> Bool in
+                guard let doc = try? PDFiumDocument(data: result.0, password: password) else { return false }
+                defer { doc.close() }
+                return doc.pageCount > 0
+            }
+            guard ok else { return .failed(String(localized: "Those pages couldn’t be added to this document.")) }
+            return .applied(result.0)
+        } catch PDFSyntaxError.encrypted {
+            return .failed(String(localized: "That PDF is password-protected. Open it first, or remove its password."))
+        } catch {
+            return .failed(String(localized: "That file couldn’t be read as a PDF."))
+        }
+    }
+
     /// Re-resolves a text unit against the page as it is now. A selection can
     /// carry a unit captured before an earlier edit; its object indices would
     /// then point at the wrong objects. Matching by centre keeps edits working

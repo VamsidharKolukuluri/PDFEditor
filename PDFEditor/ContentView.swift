@@ -59,6 +59,9 @@ struct DocumentView: View {
         .onChange(of: viewer.pendingPageOrder) { _, order in
             if let order { performPageReorder(order) }
         }
+        .onChange(of: viewer.pendingPageImport) { _, wanted in
+            if wanted { viewer.pendingPageImport = false; choosePagesToInsert() }
+        }
         .task(id: document.data) {
             await session.open(data: document.data, password: document.password)
         }
@@ -81,7 +84,8 @@ struct DocumentView: View {
     private var detailContent: some View {
         switch session.state {
         case .ready:
-            PDFCanvasView(session: session, viewer: viewer, onEdit: applyEdit, onArrange: applyArrange, onInsert: applyInsert)
+            PDFCanvasView(session: session, viewer: viewer, onEdit: applyEdit, onArrange: applyArrange,
+                          onInsert: applyInsert, onImportPages: insertPages)
                 .background(Color(nsColor: .underPageBackgroundColor))
                 .overlay(alignment: .topTrailing) {
                     if viewer.arrangeMode, let selection = viewer.selection {
@@ -223,6 +227,45 @@ struct DocumentView: View {
                 show(EditNotice(message: message, offersUndo: false))
             }
         }
+    }
+
+    /// Inserts every page of `sourceData` after page `index`.
+    private func insertPages(_ sourceData: Data, at index: Int) {
+        editQueue.enqueue {
+            let current = document.data
+            switch await session.applyPageImport(data: current, sourceData: sourceData, at: index) {
+            case .applied(let newData):
+                guard newData != current else { return }
+                let added = await session.pageCountOf(sourceData)
+                Logger(subsystem: "com.example.pdfeditor", category: "Edit")
+                    .debug("inserted \(added, privacy: .public) pages (+\(newData.count - current.count) bytes)")
+                undoManager?.levelsOfUndo = UndoBudget.levels(forDocumentBytes: newData.count)
+                document.setData(newData, undoManager: undoManager,
+                                 actionName: added == 1 ? String(localized: "Insert Page") : String(localized: "Insert \(added) Pages"))
+                viewer.jumpTarget = index
+            case .failed(let message):
+                show(EditNotice(message: message, offersUndo: false))
+            }
+        }
+    }
+
+    /// File › Insert Pages from PDF…: pick a document and append its pages
+    /// after the current one.
+    private func choosePagesToInsert() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.pdf]
+        panel.allowsMultipleSelection = false
+        panel.message = String(localized: "Choose a PDF; its pages are inserted after the current page.")
+        let insertAfter = viewer.currentPage + 1
+        let finish: (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .OK, let url = panel.url else { return }
+            guard let sourceData = try? Data(contentsOf: url) else {
+                show(EditNotice(message: String(localized: "That file couldn’t be read."), offersUndo: false))
+                return
+            }
+            insertPages(sourceData, at: insertAfter)
+        }
+        if let window = NSApp.keyWindow { panel.beginSheetModal(for: window, completionHandler: finish) } else { finish(panel.runModal()) }
     }
 
     /// Dragging thumbnails: apply the new order as one undoable step.
