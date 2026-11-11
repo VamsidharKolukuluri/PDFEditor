@@ -136,7 +136,18 @@ InDesign, Quartz, LaTeX and Distiller producers):
 
 `Scripts/app-smoke.sh DIR [count]` drives the built app over the same files with
 one scripted session (edit, arrange, Tab, duplicate, delete, undo, rotate,
-undo). Run of 2026-11-11 over the ten largest: 10 ran to completion, 0 crashed.
+undo). Runs of 2026-11-11: 10 + 14 of the largest files, 24 ran to completion,
+0 crashed. Documents that do fewer operations are doing the right thing — the
+Arabic macOS licence, for instance, offers no text editing (all 53 units are
+marked "Arabic text can't be edited yet") but still duplicates its artwork.
+
+### Release bundle check (2026-11-11)
+
+Built Release bundle contains the icon, `PrivacyInfo.xcprivacy`, Credits, and a
+signature carrying the sandbox, user-selected-files and network-client
+entitlements; Info.plist has the identifier, version, category, minimum system
+version and the PDFium acknowledgement. Universal (`x86_64 arm64`) when built
+for a generic macOS destination.
 
 Still to do by hand: open a few edited files in Preview and Acrobat and compare
 them against the originals by eye.
