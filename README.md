@@ -35,6 +35,7 @@ geometry, with CoreText for font matching.
 - Password-protected files get the same lossless treatment and stay protected.
 - Rotated pages: everything can be moved, resized, restyled or deleted; text on
   them is read-only for now.
+- **⌘D duplicates** the selection (objects or text blocks); Help › Editing Guide lists every gesture and key.
 - Every change is one undo step; saving writes the updated bytes as they are.
 
 ## Requirements

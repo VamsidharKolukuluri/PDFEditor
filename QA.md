@@ -4,7 +4,7 @@
 
 ### Engine (`Scripts/test-packages.sh`)
 
-121 tests (several parameterized) passing, zero warnings, Swift 6 strict
+123 tests (several parameterized) passing, zero warnings, Swift 6 strict
 concurrency. Repeated full runs are stable.
 
 | Brief test | What is checked | Status |
@@ -40,6 +40,7 @@ concurrency. Repeated full runs are stable.
 | Rotated pages | PageSpace round-trips all four rotations; the rotated page's text block sits inside the displayed page and moves 30/−10 pt on screen through the mapped transform | ✅ |
 | Performance | 300-page file: parse < 0.5 s, page model < 0.5 s, splice on page 151 < 0.8 s | ✅ |
 | Operators | Kerned TJ arrays, `'` and `"` operators, Tz 80 + Tc + Tw with a continuation run: the edit reads back and the following run does not move | ✅ |
+| Duplicate | Image + table copies land offset with originals untouched; a text block copies through the unit splicer | ✅ |
 | PDFSyntax | Lexer/parser, Flate round trip, PNG predictor, ASCII filters, pages + content via xref table and xref stream (object streams), broken-xref reconstruction, incremental update on both xref styles | ✅ |
 | Consecutive cells | Editing R3C1, R3C2, R3C3 one after another all apply (PDFium's generated trailing space is not a coverage failure) | ✅ |
 | Fidelity | Header band colour and coloured text survive an edit | ✅ |

@@ -356,6 +356,18 @@ one unit splice per text block, chained, and the document swaps the final bytes
 once (one undo step). Any text in the selection forces uniform scaling. This is
 how a whole table — rules and cells — moves or scales together.
 
+**Duplicate and selection persistence (2026-11-11):** ⌘D / Edit › Duplicate
+copies objects by running their own operators again under a shifted CTM at the
+end of the stream (`splicingDuplicate`), and text blocks through the unit
+splicer with `duplicate: true` (the originals are not neutralised). Copies are
+offset 20 pt so a copied line isn't read as a second line of the original, and
+become the selection. Selections now survive their own edits reliably: the
+"find the object again" step waits for the revision the request was made
+against to change (a model refresh already in flight used to consume it early),
+and a revision change with nothing pending (undo, revert) clears a stale
+selection. ⌘D is handled in the canvas's `performKeyEquivalent`: menu items
+driven by SwiftUI focused values are disabled while AppKit views hold focus.
+
 Milestones: M7 content-stream splicer (text first, drop FidelityGuard
 re-pinning); M8 object selection, move and resize for images and vector paths
 (matrix edits), with handles; M9 path editing (segments/points, stroke/fill);
