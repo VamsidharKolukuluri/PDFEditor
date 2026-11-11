@@ -5,7 +5,7 @@ struct EditingGuideView: View {
     private let rows: [(String, String)] = [
         ("Edit text", "Click any text. Type; Return applies, Esc cancels, ⇧Return inserts a line break in a paragraph. The toolbar changes family, size, colour and alignment."),
         ("Arrange mode", "Toolbar arrows. Click an image, shape, drawing or text block to select it; ⌥-click selects a whole group; ⇧-click adds or removes items; drag on empty space to rubber-band."),
-        ("Move / resize", "Drag to move. Handles resize; ⇧ keeps the aspect ratio (text always scales uniformly). Arrow keys nudge 1 pt, ⇧-arrows 10 pt."),
+        ("Move / resize", "Drag to move; it snaps to other objects and to the page, with pink guides — hold ⌘ to drag freely. Handles resize; ⇧ keeps the aspect ratio (text always scales uniformly). Arrow keys nudge 1 pt, ⇧-arrows 10 pt."),
         ("Tables", "Select the table, hover a column or row line and drag it. Cells beside or below the line move with it."),
         ("Shapes", "Double-click a shape to edit its points: drag a point, ⌥-click an edge to add one, select a point and press Delete to remove it. The panel sets fill, stroke and line width."),
         ("Insert", "Toolbar +: Text, Rectangle, Line or Image. Click to place at a default size or drag to size it. Esc drops the tool."),

@@ -1090,6 +1090,59 @@ struct PDFCanvasView: NSViewRepresentable {
 
         /// The current drag offset in document points (for overlay previews).
         private(set) var currentDragDelta = CGPoint.zero
+        /// Guides the drag is currently snapped to, in document coordinates:
+        /// (vertical?, position, from, to).
+        private(set) var activeGuides: [(vertical: Bool, position: CGFloat, from: CGFloat, to: CGFloat)] = []
+
+        /// Edges and centres of everything else on the page, plus the page's own
+        /// edges and centre, as lines a drag can snap to.
+        private func snapLines(forPage index: Int, excluding: Set<Int>) -> (x: [CGFloat], y: [CGFloat], frame: CGRect) {
+            guard let layout = pageLayout().first(where: { $0.index == index }) else { return ([], [], .zero) }
+            let zoom = currentZoom
+            var xs: [CGFloat] = [layout.frame.minX, layout.frame.midX, layout.frame.maxX]
+            var ys: [CGFloat] = [layout.frame.minY, layout.frame.midY, layout.frame.maxY]
+            for item in selectableItems(onPage: index) where !excluding.contains(item.objectIndices.first ?? -1) {
+                let r = documentRect(for: item.bounds, layout: layout, zoom: zoom)
+                xs += [r.minX, r.midX, r.maxX]
+                ys += [r.minY, r.midY, r.maxY]
+            }
+            _ = zoom
+            return (xs, ys, layout.frame)
+        }
+
+        /// Moves `rect` by up to `tolerance` so an edge or its centre lines up
+        /// with something else on the page. Returns the snapped rect and guides.
+        private func snapped(_ rect: CGRect, pageIndex: Int, excluding: Set<Int>)
+            -> (rect: CGRect, guides: [(vertical: Bool, position: CGFloat, from: CGFloat, to: CGFloat)]) {
+            let tolerance: CGFloat = 6
+            let lines = snapLines(forPage: pageIndex, excluding: excluding)
+            var result = rect
+            var guides: [(vertical: Bool, position: CGFloat, from: CGFloat, to: CGFloat)] = []
+
+            var bestX: (delta: CGFloat, line: CGFloat)?
+            for candidate in [rect.minX, rect.midX, rect.maxX] {
+                for line in lines.x {
+                    let delta = line - candidate
+                    if abs(delta) <= tolerance, abs(delta) < abs(bestX?.delta ?? .greatestFiniteMagnitude) { bestX = (delta, line) }
+                }
+            }
+            if let bestX {
+                result.origin.x += bestX.delta
+                guides.append((true, bestX.line, min(result.minY, lines.frame.minY), max(result.maxY, lines.frame.maxY)))
+            }
+            var bestY: (delta: CGFloat, line: CGFloat)?
+            for candidate in [rect.minY, rect.midY, rect.maxY] {
+                for line in lines.y {
+                    let delta = line - candidate
+                    if abs(delta) <= tolerance, abs(delta) < abs(bestY?.delta ?? .greatestFiniteMagnitude) { bestY = (delta, line) }
+                }
+            }
+            if let bestY {
+                result.origin.y += bestY.delta
+                guides.append((false, bestY.line, min(result.minX, lines.frame.minX), max(result.maxX, lines.frame.maxX)))
+            }
+            return (result, guides)
+        }
 
         func arrangeMouseDragged(to p: CGPoint, modifiers: NSEvent.ModifierFlags) {
             if insertDrag != nil {
@@ -1101,6 +1154,15 @@ struct PDFCanvasView: NSViewRepresentable {
             currentDragDelta = CGPoint(x: p.x - drag.start.x, y: p.y - drag.start.y)
             drag.uniform = modifiers.contains(.shift) || selectionNeedsUniformScale
             drag.current = Self.dragRect(drag, to: p)
+            // Snap a move to the other objects and the page, unless ⌘ is held.
+            if case .move = drag.mode, let sel = selection, !modifiers.contains(.command) {
+                let excluded = Set(sel.all.compactMap { $0.objectIndices.first })
+                let snap = snapped(drag.current, pageIndex: sel.pageIndex, excluding: excluded)
+                drag.current = snap.rect
+                activeGuides = snap.guides
+            } else {
+                activeGuides = []
+            }
             arrangeDrag = drag
             if case .move = drag.mode { NSCursor.closedHand.set() }
             inspectOverlay?.needsDisplay = true
@@ -1135,6 +1197,7 @@ struct PDFCanvasView: NSViewRepresentable {
         }
 
         func arrangeMouseUp(at p: CGPoint, modifiers: NSEvent.ModifierFlags) {
+            defer { activeGuides = [] }
             if let ins = insertDrag, let tool = insertTool {
                 insertDrag = nil
                 inspectOverlay?.needsDisplay = true
@@ -1970,6 +2033,17 @@ final class InspectOverlayView: NSView {
                 path.setLineDash([5, 3], count: 2, phase: 0)
                 NSColor.controlAccentColor.setStroke(); path.stroke()
                 NSColor.controlAccentColor.withAlphaComponent(0.08).setFill(); path.fill()
+            }
+            for guide in coordinator.activeGuides {
+                let path = NSBezierPath()
+                if guide.vertical {
+                    path.move(to: CGPoint(x: guide.position, y: guide.from)); path.line(to: CGPoint(x: guide.position, y: guide.to))
+                } else {
+                    path.move(to: CGPoint(x: guide.from, y: guide.position)); path.line(to: CGPoint(x: guide.to, y: guide.position))
+                }
+                path.lineWidth = 1
+                NSColor.systemPink.withAlphaComponent(0.9).setStroke()
+                path.stroke()
             }
             if let hover = coordinator.arrangeHoverRect, coordinator.arrangeDrag == nil {
                 let path = NSBezierPath(rect: hover.insetBy(dx: -1.5, dy: -1.5))
