@@ -348,6 +348,14 @@ Also: TrueType subsets drop the hinting programs (cvt/fpgm/prep — most of a
 subset's bytes; PDF rasterisers don't use them), and inserted text reuses
 already-embedded fonts like edits do.
 
+**Groups (2026-11-11, afternoon):** ⇧-click toggles items in and out of the
+selection and a drag on empty space rubber-bands everything fully inside;
+handles sit on the union. A group change is one `ArrangeRequest.Target.group`:
+the session applies one object splice for all path/image/form members, then
+one unit splice per text block, chained, and the document swaps the final bytes
+once (one undo step). Any text in the selection forces uniform scaling. This is
+how a whole table — rules and cells — moves or scales together.
+
 Milestones: M7 content-stream splicer (text first, drop FidelityGuard
 re-pinning); M8 object selection, move and resize for images and vector paths
 (matrix edits), with handles; M9 path editing (segments/points, stroke/fill);

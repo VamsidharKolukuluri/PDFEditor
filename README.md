@@ -23,7 +23,8 @@ geometry, with CoreText for font matching.
   select it; drag to move; eight handles resize (⇧ keeps the aspect ratio; text
   scales uniformly); arrow keys nudge (⇧: 10 pt); Delete removes; the floating
   panel sets a shape's fill, stroke and line width; ⌥-click selects a whole
-  group (a table's rules).
+  group (a table's rules); ⇧-click or drag a marquee to select several things
+  and move or scale them together — e.g. a table with its text.
 - **Tables:** with a table selected, hover a column or row rule and drag it —
   the rule moves and the cells beside/below it move with it. Double-click a shape
   to edit its vertices (white) and Bézier control points (orange): drag to

@@ -130,6 +130,73 @@ extension PDFiumDocument {
         return ObjectSpliceOutcome(data: updated, newBounds: [got], fonts: fontRecords)
     }
 
+    /// Copies non-text objects, offset by `dx, dy` (page space), as new content on
+    /// top: each object's own operators run again under `q M cm … Q`.
+    public func splicingDuplicate(originalData: Data, pageIndex: Int, objectIndices: [Int], dx: Double, dy: Double) throws -> ObjectSpliceOutcome? {
+        guard !objectIndices.isEmpty, let ctx = try spliceContext(originalData: originalData, pageIndex: pageIndex) else { return nil }
+        guard let page = FPDF_LoadPage(rawHandle, Int32(pageIndex)) else { throw PDFiumError.pageLoadFailed }
+        defer { FPDF_ClosePage(page) }
+        guard objectsMatchPDFium(ctx.walker.objects, page: page) else { return declineInsert() }
+        guard let finalInverse = ctx.walker.finalCTM.inverted else { return declineInsert() }
+        let shift = Matrix(a: 1, b: 0, c: 0, d: 1, e: dx, f: dy)
+        var block = "\n"
+        var expected: [PageRect] = []
+        for index in objectIndices.sorted() {
+            guard index < ctx.walker.objects.count, let obj = FPDFPage_GetObject(page, Int32(index)) else { return declineInsert() }
+            let object = ctx.walker.objects[index]
+            guard object.kind != .text, object.kind != .shading, !object.clipped else { return declineInsert() }
+            let startOp = ctx.operations[object.startOperationIndex], endOp = ctx.operations[object.operationIndex]
+            // Run the copy under the object's own CTM, shifted, from the stream's final state.
+            let m = object.ctm.concatenated(shift).concatenated(finalInverse)
+            let body = String(decoding: ctx.bytes[startOp.range.lowerBound..<endOp.range.upperBound], as: UTF8.self)
+            // Colour / state operators the original relied on: copy the ones in force for it.
+            var state = ""
+            if let text = object.text { for i in text.fillColorOperations { state += String(decoding: ctx.bytes[ctx.operations[i].range], as: UTF8.self) + " " } }
+            block += "q \(m.pdfOperands) cm \(state)\(body) Q\n"
+            var l: Float = 0, b: Float = 0, r: Float = 0, t: Float = 0
+            FPDFPageObj_GetBounds(obj, &l, &b, &r, &t)
+            expected.append(Self.transformed(PageRect(minX: Double(l), minY: Double(b), maxX: Double(r), maxY: Double(t)), by: shift))
+        }
+        guard let last = ctx.spans.last else { return declineInsert() }
+        var streamBytes = [UInt8](last.data)
+        streamBytes.append(contentsOf: Array(block.utf8))
+        var update = try IncrementalUpdate(file: ctx.file)
+        var dict = (try ctx.file.fetch(last.ref)).dictValue ?? [:]
+        dict["Filter"] = .name("FlateDecode")
+        dict["DecodeParms"] = nil; dict["DP"] = nil; dict["F"] = nil; dict["Length"] = nil
+        update.replace(last.ref, with: .stream(dict: dict, data: Filters.flateEncode(Data(streamBytes))))
+        let updated = update.data()
+        // Verify: count grew by the number of copies, originals unchanged, copies where expected.
+        let reloaded = try PDFiumDocument(data: updated, password: openPassword)
+        defer { reloaded.close() }
+        guard let newPage = FPDF_LoadPage(reloaded.rawHandle, Int32(pageIndex)) else { return declineInsert() }
+        defer { FPDF_ClosePage(newPage) }
+        let count = Int(FPDFPage_CountObjects(page))
+        guard Int(FPDFPage_CountObjects(newPage)) == count + expected.count else { return declineInsert() }
+        for i in 0..<count {
+            guard let old = FPDFPage_GetObject(page, Int32(i)), let new = FPDFPage_GetObject(newPage, Int32(i)) else { return declineInsert() }
+            var ol: Float = 0, ob: Float = 0, or: Float = 0, ot: Float = 0
+            FPDFPageObj_GetBounds(old, &ol, &ob, &or, &ot)
+            var nl: Float = 0, nb: Float = 0, nr: Float = 0, nt: Float = 0
+            FPDFPageObj_GetBounds(new, &nl, &nb, &nr, &nt)
+            guard Self.close(PageRect(minX: Double(ol), minY: Double(ob), maxX: Double(or), maxY: Double(ot)),
+                             PageRect(minX: Double(nl), minY: Double(nb), maxX: Double(nr), maxY: Double(nt)), tolerance: 0.05) else { return declineInsert() }
+        }
+        var newBounds: [PageRect] = []
+        for (k, want) in expected.enumerated() {
+            guard let copy = FPDFPage_GetObject(newPage, Int32(count + k)) else { return declineInsert() }
+            var l: Float = 0, b: Float = 0, r: Float = 0, t: Float = 0
+            FPDFPageObj_GetBounds(copy, &l, &b, &r, &t)
+            let got = PageRect(minX: Double(l), minY: Double(b), maxX: Double(r), maxY: Double(t))
+            guard Self.close(got, want, tolerance: 1.0) else {
+                Self.lastSpliceDecline = "duplicate verify: copy \(k) bounds \(got) vs \(want)"
+                return nil
+            }
+            newBounds.append(got)
+        }
+        return ObjectSpliceOutcome(data: updated, newBounds: newBounds)
+    }
+
     /// Swaps the image behind an Image XObject `Do` for a new file. The object
     /// keeps its placement; a new XObject is written and the operator renamed.
     public func splicingReplaceImage(originalData: Data, pageIndex: Int, objectIndex: Int, imageData: Data) throws -> ObjectSpliceOutcome? {

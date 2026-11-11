@@ -33,7 +33,8 @@ extension PDFiumDocument {
                              newText: String, alignment: UnitAlignment, wrapsLines: Bool,
                              embeddings: [String: EmbeddedFontPackage] = [:], preferEmbedding: Bool = false,
                              sizeScale: Double = 1, color: RawColor? = nil, rewriteAll: Bool = false,
-                             transform: Matrix? = nil, existingFonts: [EmbeddedFontRecord] = []) throws -> UnitSpliceOutcome? {
+                             transform: Matrix? = nil, existingFonts: [EmbeddedFontRecord] = [],
+                             duplicate: Bool = false) throws -> UnitSpliceOutcome? {
         // A page-space transform (move/resize of the whole unit) rewrites every
         // line; only uniform, unrotated scaling is drawn here.
         if let t = transform, abs(t.b) > 1e-9 || abs(t.c) > 1e-9 || abs(t.a - t.d) > 1e-6 || t.a <= 0 { return nil }
@@ -152,9 +153,10 @@ extension PDFiumDocument {
         let removed = plan.removedObjectIDs.compactMap { targetByID[$0] }
         guard removed.count == plan.removedObjectIDs.count, let first = removed.min(by: { $0.index < $1.index }) else { return decline() }
 
-        // 1. Neutralise the removed objects' operators, keeping their advance.
+        // 1. Neutralise the removed objects' operators, keeping their advance
+        //    (a duplicate leaves the originals in place).
         var edits: [(range: Range<Int>, text: String)] = []
-        for t in removed {
+        for t in removed where !duplicate {
             let op = operations[walker.objects[t.index].operationIndex]
             var text = ""
             if op.name == "\"", op.operands.count >= 2 {
@@ -283,7 +285,7 @@ extension PDFiumDocument {
 
         // 5. Verify: untouched glyphs identical; the new glyphs spell the rewritten lines.
         guard try verifyUnit(updated: updated, pageIndex: pageIndex, originalPage: page,
-                             removedObjects: Set(removed.map { ptrID($0.object) }),
+                             removedObjects: duplicate ? [] : Set(removed.map { ptrID($0.object) }),
                              newText: plan.pieces.map(\.text).joined()) else { return nil } // reason set by verifyUnit
         let written = plan.writtenBounds.map { r -> PageRect in
             guard let t = transform else { return r }

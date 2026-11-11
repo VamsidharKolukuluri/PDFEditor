@@ -91,6 +91,10 @@ struct PDFCanvasView: NSViewRepresentable {
             let coordinator = context.coordinator
             Task { @MainActor in coordinator.perform(command) }
         }
+        if let command = viewer.pendingArrangeCommand {
+            let coordinator = context.coordinator
+            Task { @MainActor in coordinator.perform(command) }
+        }
     }
 
     static func dismantleNSView(_ nsView: NSScrollView, coordinator: Coordinator) {
@@ -236,6 +240,8 @@ struct PDFCanvasView: NSViewRepresentable {
                 reload()
             } else if revision != lastRevision {
                 // Document bytes changed (edit/undo/revert): drop caches and re-render.
+                // A selection we weren't expecting to re-find (undo, revert) is stale.
+                if pendingReselect == nil, selection != nil { setSelection(nil) }
                 lastRevision = revision
                 models.removeAll()
                 invalidateRenders()
@@ -372,6 +378,8 @@ struct PDFCanvasView: NSViewRepresentable {
                     case "cmdreturn": sendKey("\r", keyCode: 36, flags: .command)
                     case "escape": sendKey("\u{1b}", keyCode: 53)
                     case "selectall": sendKey("a", keyCode: 0, flags: .command)
+                    case "duplicate": sendKey("d", keyCode: 2, flags: .command)
+                    case "delete": sendKey("\u{7f}", keyCode: 51)
                     default: break
                     }
                 case "fit":
@@ -1175,6 +1183,20 @@ struct PDFCanvasView: NSViewRepresentable {
 
         func clearSelection() { setSelection(nil) }
 
+        /// ⌘D: copies of the selection, offset by 12 pt, which become the selection.
+        func duplicateSelection() {
+            guard let sel = selection else { return }
+            let offset = Matrix(a: 1, b: 0, c: 0, d: 1, e: 12, f: -12)
+            var copy = sel
+            copy.bounds = Self.moved(sel.bounds, by: offset)
+            copy.members = sel.members.map { var m = $0; m.bounds = Self.moved($0.bounds, by: offset); return m }
+            copy.objectIndices = []; copy.unit = nil
+            copy.members = copy.members.map { var m = $0; m.objectIndices = []; m.unit = nil; return m }
+            pendingReselect = (sel.pageIndex, Self.moved(sel.all[0].bounds, by: offset))
+            setSelection(copy)
+            onArrange?(PDFDocumentSession.ArrangeRequest(pageIndex: sel.pageIndex, target: .duplicate(sel.all.map { Self.target(for: $0) }, dx: 12, dy: -12)))
+        }
+
         func cancelInsertTool() {
             insertTool = nil
             insertDrag = nil
@@ -1195,7 +1217,7 @@ struct PDFCanvasView: NSViewRepresentable {
                         abs(a.minX - b.minX) < 1.5 && abs(a.minY - b.minY) < 1.5 && abs(a.maxX - b.maxX) < 1.5 && abs(a.maxY - b.maxY) < 1.5
                     }
                     switch item.kind {
-                    case .image: return model.images.first { near($0.bounds, item.bounds) }.map { ArrangeSelection(pageIndex: item.pageIndex, kind: .image, objectIndices: [$0.objectIndex], bounds: $0.bounds) }
+                    case .image: return model.images.last { near($0.bounds, item.bounds) }.map { ArrangeSelection(pageIndex: item.pageIndex, kind: .image, objectIndices: [$0.objectIndex], bounds: $0.bounds) }
                     case .form: return model.forms.first { near($0.bounds, item.bounds) }.map { ArrangeSelection(pageIndex: item.pageIndex, kind: .form, objectIndices: [$0.objectIndex], bounds: $0.bounds) }
                     case .shape: return model.shapes.flatMap(\.parts).first { near($0.bounds, item.bounds) }.map {
                         ArrangeSelection(pageIndex: item.pageIndex, kind: .shape, objectIndices: [$0.objectIndex], bounds: $0.bounds, fillColor: $0.fillColor, strokeColor: $0.strokeColor, lineWidth: $0.hasStroke ? $0.lineWidth : nil) }
@@ -1354,6 +1376,15 @@ struct PDFCanvasView: NSViewRepresentable {
 
         /// Applies the current edit (⌘Return, Edit › Apply Edit).
         func applyCurrentEdit() { editor?.commit() }
+
+        /// Performs Edit › Duplicate / Delete Selection.
+        func perform(_ command: ViewerState.ArrangeCommand) {
+            viewer.pendingArrangeCommand = nil
+            switch command {
+            case .duplicate: duplicateSelection()
+            case .delete: deleteSelection()
+            }
+        }
 
         /// Performs a menu command from Edit › Apply Edit / Cancel Edit.
         func perform(_ command: ViewerState.EditCommand) {
@@ -1655,7 +1686,25 @@ final class PageStackView: NSView {
 
     override var acceptsFirstResponder: Bool { true }
 
+    /// ⌘D duplicates the Arrange selection. Handled here, ahead of the menu: the
+    /// Edit › Duplicate item is driven by a SwiftUI focused value that AppKit
+    /// first responders don't provide, so it would otherwise be disabled.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if let coordinator, coordinator.arrangeEnabled, coordinator.selection != nil,
+           event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+           event.charactersIgnoringModifiers?.lowercased() == "d" {
+            coordinator.duplicateSelection()
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
     override func keyDown(with event: NSEvent) {
+        if let coordinator, coordinator.arrangeEnabled, coordinator.selection != nil,
+           event.modifierFlags.intersection([.command, .control, .option]) == .command, event.charactersIgnoringModifiers?.lowercased() == "d" {
+            coordinator.duplicateSelection()
+            return
+        }
         if let coordinator, coordinator.arrangeEnabled, event.keyCode == 53, coordinator.insertTool != nil {
             coordinator.cancelInsertTool() // escape drops an armed Insert tool
             return

@@ -46,6 +46,10 @@ final class ViewerState {
     /// The selected object in Arrange mode (shown in the toolbar/style panel).
     var selection: ArrangeSelection?
 
+    enum ArrangeCommand: Equatable { case duplicate, delete }
+    /// A menu command for the Arrange selection; the canvas performs and clears it.
+    var pendingArrangeCommand: ArrangeCommand?
+
     /// What the next click/drag on the page creates (Insert menu). Turning a
     /// tool on also turns Arrange mode on.
     enum InsertTool: Equatable { case text, rectangle, line, image(Data) }

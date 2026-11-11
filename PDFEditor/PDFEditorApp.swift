@@ -38,6 +38,16 @@ struct ViewerCommands: Commands {
             Button("Cancel Edit") { viewer?.pendingEditCommand = .cancel }
                 .keyboardShortcut(.escape, modifiers: [])
                 .disabled(!(viewer?.isEditing ?? false))
+            Divider()
+            Button("Duplicate") { viewer?.pendingArrangeCommand = .duplicate }
+                .keyboardShortcut("d", modifiers: .command)
+                .disabled(viewer?.selection == nil)
+            Button("Delete Selection") { viewer?.pendingArrangeCommand = .delete }
+                .disabled(viewer?.selection == nil)
+        }
+        CommandGroup(replacing: .help) {
+            Button("Editing Guide") { EditingGuideWindow.show() }
+                .keyboardShortcut("?", modifiers: .command)
         }
         CommandGroup(after: .toolbar) {
             Button("Zoom In") { viewer?.zoomIn() }

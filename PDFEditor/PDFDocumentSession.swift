@@ -168,6 +168,8 @@ final class PDFDocumentSession {
             case pathEdit(objectIndex: Int, edit: PDFiumDocument.PathEdit)
             /// Several items moved/resized/deleted together, chained into one update.
             indirect case group([Target])
+            /// Copies of the items, offset (displayed space).
+            indirect case duplicate([Target], dx: Double, dy: Double)
         }
         let pageIndex: Int
         let target: Target
@@ -180,6 +182,7 @@ final class PDFDocumentSession {
             if case .points = target { return String(localized: "Reshape") }
             if case .replaceImage = target { return String(localized: "Replace Image") }
             if case .pathEdit(_, let edit) = target { if case .remove = edit { return String(localized: "Remove Point") } else { return String(localized: "Add Point") } }
+            if case .duplicate = target { return String(localized: "Duplicate") }
             if delete { return String(localized: "Delete") }
             if restyle != nil { return String(localized: "Restyle Shape") }
             if let t = transform, abs(t.a - 1) < 1e-6, abs(t.d - 1) < 1e-6 { return String(localized: "Move") }
@@ -275,6 +278,46 @@ final class PDFDocumentSession {
         let space = await pageSpace(request.pageIndex)
         let transform = userTransform(request.transform, space)
         switch request.target {
+        case .duplicate(let targets, let dx, let dy):
+            // Displayed offset → user-space offset; objects in one splice, text blocks one by one.
+            let o0 = space.toUser(x: 0, y: 0), o1 = space.toUser(x: dx, y: dy)
+            let (udx, udy) = (o1.x - o0.x, o1.y - o0.y)
+            var bytes = data
+            let objectIndices = targets.flatMap { if case .objects(let i) = $0 { return i } else { return [] } }
+            if !objectIndices.isEmpty {
+                let current = bytes
+                let outcome = try? await PDFiumActor.run { () -> PDFiumDocument.ObjectSpliceOutcome? in
+                    let doc = try PDFiumDocument(data: current, password: password)
+                    defer { doc.close() }
+                    return try doc.splicingDuplicate(originalData: current, pageIndex: request.pageIndex, objectIndices: objectIndices, dx: udx, dy: udy)
+                }
+                guard let outcome else { return .failed(String(localized: "These objects can’t be duplicated losslessly.")) }
+                bytes = outcome.data
+            }
+            for target in targets {
+                guard case .unit(let unit) = target else { continue }
+                let bounds = userRect(unit.bounds, space)
+                let alignment: PDFiumDocument.UnitAlignment = switch unit.alignment {
+                case .left: .left
+                case .center: .center
+                case .right: .right
+                case .justify: .justify
+                }
+                let current = bytes
+                let knownFonts = embeddedFonts[request.pageIndex] ?? []
+                let outcome = try? await PDFiumActor.run { () -> PDFiumDocument.UnitSpliceOutcome? in
+                    let doc = try PDFiumDocument(data: current, password: password)
+                    defer { doc.close() }
+                    return try doc.splicingUnit(originalData: current, pageIndex: request.pageIndex, objectIndices: unit.objectIndices,
+                                                unitBounds: bounds, newText: unit.flowingText, alignment: alignment, wrapsLines: unit.lines.count > 1,
+                                                rewriteAll: true, transform: Matrix(a: 1, b: 0, c: 0, d: 1, e: udx, f: udy),
+                                                existingFonts: knownFonts, duplicate: true)
+                }
+                guard let outcome, outcome.coverageSatisfied else { return .failed(String(localized: "This text block can’t be duplicated losslessly.")) }
+                remember(outcome.fonts, page: request.pageIndex)
+                bytes = outcome.data
+            }
+            return .applied(bytes)
         case .group(let targets):
             // Objects first in one splice, then each text block; every step is verified.
             var bytes = data
