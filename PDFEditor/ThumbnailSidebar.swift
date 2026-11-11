@@ -84,7 +84,8 @@ private struct ThumbnailRow: View {
                 .foregroundStyle(isCurrent ? Color.accentColor : .secondary)
         }
         .frame(maxWidth: .infinity)
-        .task(id: index) {
+        // Redraw when the page changes or the document is edited.
+        .task(id: "\(index)-\(session.revision)") {
             await loadThumbnail()
         }
     }
@@ -97,10 +98,14 @@ private struct ThumbnailRow: View {
     }
 
     private func loadThumbnail() async {
-        guard image == nil else { return }
         let scale: CGFloat = 2
         let pw = Int(thumbWidth * scale)
         let ph = Int(thumbHeight * scale)
-        image = await session.renderPage(index: index, pixelWidth: pw, pixelHeight: ph, scale: scale)
+        guard pw > 0, ph > 0 else { return }
+        // Keep the old image on screen while the new one renders: replacing it
+        // with a spinner on every edit would make the sidebar flicker.
+        if let fresh = await session.renderPage(index: index, pixelWidth: pw, pixelHeight: ph, scale: scale) {
+            image = fresh
+        }
     }
 }

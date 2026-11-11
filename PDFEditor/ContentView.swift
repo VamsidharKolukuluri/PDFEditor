@@ -23,6 +23,7 @@ struct DocumentView: View {
     @State private var signatureWarningAcknowledged = false
     @State private var pendingSignedEdit: PDFDocumentSession.EditRequest?
     @State private var pendingSignedArrange: PDFDocumentSession.ArrangeRequest?
+    @State private var editQueue = EditQueue()
 
     /// A non-modal notice shown after an edit, optionally offering Undo.
     struct EditNotice: Equatable {
@@ -165,6 +166,25 @@ struct DocumentView: View {
         perform(request)
     }
 
+    /// Applies document mutations one at a time. Each job reads the bytes when
+    /// it runs, so a second edit started while the first is still working sees
+    /// the first's result instead of overwriting it.
+    @MainActor
+    final class EditQueue {
+        private var tail: Task<Void, Never>?
+        private(set) var busy = false
+
+        func enqueue(_ job: @escaping @MainActor () async -> Void) {
+            let previous = tail
+            busy = true
+            tail = Task { @MainActor [weak self] in
+                await previous?.value
+                await job()
+                if self?.tail?.isCancelled == false { self?.busy = false }
+            }
+        }
+    }
+
     /// Page menu: rotate, delete, insert, reorder — one undoable step each.
     private func performPageCommand(_ command: ViewerState.PageCommand) {
         viewer.pendingPageCommand = nil
@@ -183,8 +203,8 @@ struct DocumentView: View {
             order.swapAt(page, target)
             operation = .reorder(order)
         }
-        let current = document.data
-        Task {
+        editQueue.enqueue {
+            let current = document.data
             switch await session.applyPageOperation(data: current, operation: operation) {
             case .applied(let newData):
                 guard newData != current else { return }
@@ -209,9 +229,9 @@ struct DocumentView: View {
     private func performPageReorder(_ order: [Int]) {
         viewer.pendingPageOrder = nil
         guard order != Array(0..<session.pageCount) else { return }
-        let current = document.data
         let follow = order.firstIndex(of: viewer.currentPage)
-        Task {
+        editQueue.enqueue {
+            let current = document.data
             switch await session.applyPageOperation(data: current, operation: .reorder(order)) {
             case .applied(let newData):
                 guard newData != current else { return }
@@ -235,8 +255,8 @@ struct DocumentView: View {
 
     /// Insert menu: new text / shape / image, as one undoable step.
     private func applyInsert(_ request: PDFDocumentSession.InsertRequest) {
-        let current = document.data
-        Task {
+        editQueue.enqueue {
+            let current = document.data
             switch await session.applyInsert(data: current, request: request) {
             case .applied(let newData):
                 guard newData != current else { return }
@@ -270,8 +290,8 @@ struct DocumentView: View {
             pendingSignedArrange = request
             return
         }
-        let current = document.data
-        Task {
+        editQueue.enqueue {
+            let current = document.data
             switch await session.applyArrange(data: current, request: request) {
             case .applied(let newData):
                 guard newData != current else { return }
@@ -289,8 +309,8 @@ struct DocumentView: View {
     /// Runs the engine on a copy of the current bytes, then swaps the result in as
     /// one undoable step. A failed edit leaves the document exactly as it was.
     private func perform(_ request: PDFDocumentSession.EditRequest) {
-        let current = document.data
-        Task {
+        editQueue.enqueue {
+            let current = document.data
             let result = await session.applyEdit(data: current, request: request)
             #if DEBUG
             Logger(subsystem: "com.example.pdfeditor", category: "Edit")
