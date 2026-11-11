@@ -185,3 +185,60 @@ struct DiverseFixtureTests {
         for unit in p2.units { #expect(!unit.editable) }
     }
 }
+
+/// Rotated pages: the model reports displayed geometry, `PageSpace` maps back,
+/// and objects on them can be arranged.
+@Suite(.serialized)
+struct RotatedPageTests {
+    @Test func pageSpaceRoundTrips() {
+        for rotation in 0..<4 {
+            let space = PageSpace(rotation: rotation, userWidth: 500, userHeight: 400)
+            for (x, y) in [(0.0, 0.0), (500.0, 400.0), (60.0, 300.0), (123.4, 56.7)] {
+                let d = space.toDisplay(x: x, y: y)
+                let u = space.toUser(x: d.x, y: d.y)
+                #expect(abs(u.x - x) < 1e-9 && abs(u.y - y) < 1e-9, "rotation \(rotation) \(x),\(y)")
+                // Displayed coordinates stay inside the displayed page.
+                let (dw, dh) = rotation % 2 == 1 ? (400.0, 500.0) : (500.0, 400.0)
+                #expect(d.x >= -1e-9 && d.x <= dw + 1e-9 && d.y >= -1e-9 && d.y <= dh + 1e-9)
+            }
+            // A displayed translation maps to a user translation of the same length.
+            let t = space.toUser(a: 1, b: 0, c: 0, d: 1, e: 10, f: 5)
+            #expect(abs(hypot(t.e, t.f) - hypot(10, 5)) < 1e-9 && abs(t.a - 1) < 1e-9 && abs(t.d - 1) < 1e-9)
+        }
+    }
+
+    @Test func rotatedPageModelIsInDisplayedSpaceAndArrangeable() async throws {
+        let data = DiverseFixture.make()
+        let (raw, model) = try await PDFiumActor.run { () -> (RawPageData, PageModel) in
+            let doc = try PDFiumDocument(data: data); defer { doc.close() }
+            let raw = doc.extractPage(at: 1)
+            return (raw, PageModelBuilder.build(from: raw))
+        }
+        #expect(raw.rotation == 1 && raw.width == 400 && raw.height == 500)
+        let unit = try #require(model.units.first { $0.text.contains("Rotated") })
+        // Drawn at user (60, 300) on a 500×400 page → displayed around x≈300, y≈440 on the 400×500 page.
+        #expect(unit.bounds.minX >= 0 && unit.bounds.maxX <= 400 && unit.bounds.minY >= 0 && unit.bounds.maxY <= 500, "\(unit.bounds)")
+        #expect(abs(unit.bounds.minX - 300) < 20 && unit.bounds.minY > 300, "\(unit.bounds)")
+
+        // Move it 30 pt right / 10 pt down on screen, via the user-space mapping.
+        let space = PageSpace(rotation: raw.rotation, displayWidth: raw.width, displayHeight: raw.height)
+        let t = space.toUser(a: 1, b: 0, c: 0, d: 1, e: 30, f: -10)
+        let ub = space.toUser(minX: unit.bounds.minX, minY: unit.bounds.minY, maxX: unit.bounds.maxX, maxY: unit.bounds.maxY)
+        let outcome = try await PDFiumActor.run { () -> PDFiumDocument.UnitSpliceOutcome? in
+            let doc = try PDFiumDocument(data: data); defer { doc.close() }
+            return try doc.splicingUnit(originalData: data, pageIndex: 1, objectIndices: unit.objectIndices,
+                                        unitBounds: .init(minX: ub.minX, minY: ub.minY, maxX: ub.maxX, maxY: ub.maxY),
+                                        newText: unit.flowingText, alignment: .left, wrapsLines: false, rewriteAll: true,
+                                        transform: Matrix(a: t.a, b: t.b, c: t.c, d: t.d, e: t.e, f: t.f))
+        }
+        let reason = await PDFiumDocument.lastSpliceDecline ?? "-"
+        let result = try #require(outcome, Comment(rawValue: reason))
+        let after = try await PDFiumActor.run { () -> PageModel in
+            let doc = try PDFiumDocument(data: result.data); defer { doc.close() }
+            return PageModelBuilder.build(from: doc.extractPage(at: 1))
+        }
+        let moved = try #require(after.units.first { $0.text.contains("Rotated") })
+        #expect(abs(moved.bounds.minX - (unit.bounds.minX + 30)) < 1 && abs(moved.bounds.minY - (unit.bounds.minY - 10)) < 1,
+                "\(unit.bounds) -> \(moved.bounds)")
+    }
+}

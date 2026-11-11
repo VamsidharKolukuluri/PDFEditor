@@ -36,10 +36,40 @@ public enum PageModelBuilder {
         let forms = raw.forms.enumerated().map { (i, f) in
             DetectedForm(id: i, bounds: EdgeRect(minX: f.left, minY: f.bottom, maxX: f.right, maxY: f.top), objectIndex: f.objectIndex)
         }
-        return PageModel(
+        var model = PageModel(
             index: raw.index, width: raw.width, height: raw.height, rotation: raw.rotation,
             units: units, images: images, shapes: shapes, annotations: annotations, rules: rules, forms: forms
         )
+        if raw.rotation != 0 {
+            // Extraction is in the page's user space; the app shows the page as
+            // PDFium renders it (rotated). Report every box in that displayed
+            // space so hit-testing and Arrange line up. Text stays read-only here:
+            // its baselines run across the screen.
+            let space = PageSpace(rotation: raw.rotation, displayWidth: raw.width, displayHeight: raw.height)
+            func map(_ r: EdgeRect) -> EdgeRect {
+                let d = space.toDisplay(minX: r.minX, minY: r.minY, maxX: r.maxX, maxY: r.maxY)
+                return EdgeRect(minX: d.minX, minY: d.minY, maxX: d.maxX, maxY: d.maxY)
+            }
+            model.units = model.units.map { unit in
+                var u = unit
+                u.bounds = map(unit.bounds)
+                u.lines = unit.lines.map { line in var l = line; l.bounds = map(line.bounds); return l }
+                u.editable = false
+                u.notEditableReason = u.notEditableReason ?? String(localized: "Text on a rotated page can be moved or deleted, not edited.")
+                return u
+            }
+            model.images = model.images.map { var i = $0; i.bounds = map($0.bounds); return i }
+            model.forms = model.forms.map { var f = $0; f.bounds = map($0.bounds); return f }
+            model.annotations = model.annotations.map { var a = $0; a.bounds = map($0.bounds); return a }
+            model.shapes = model.shapes.map { shape in
+                var sh = shape
+                sh.bounds = map(shape.bounds)
+                sh.parts = shape.parts.map { var p = $0; p.bounds = map($0.bounds); return p }
+                return sh
+            }
+            model.rules = []
+        }
+        return model
     }
 
     // MARK: - Segments

@@ -19,7 +19,7 @@ extension PDFiumDocument {
         case image(Data, rect: PageRect)
     }
 
-    public func splicingInsert(originalData: Data, pageIndex: Int, object: NewObject) throws -> ObjectSpliceOutcome? {
+    public func splicingInsert(originalData: Data, pageIndex: Int, object: NewObject, existingFonts: [EmbeddedFontRecord] = []) throws -> ObjectSpliceOutcome? {
         guard let ctx = try spliceContext(originalData: originalData, pageIndex: pageIndex) else { return nil }
         guard let page = FPDF_LoadPage(rawHandle, Int32(pageIndex)) else { throw PDFiumError.pageLoadFailed }
         defer { FPDF_ClosePage(page) }
@@ -34,6 +34,8 @@ extension PDFiumDocument {
             block += "\(inverse.pdfOperands) cm "
         }
         var fontRefs: [ObjectRef] = [], xobjectRefs: [ObjectRef] = []
+        var reusedFontName: String?
+        var fontRecords: [EmbeddedFontRecord] = []
         let expected: PageRect
         func rgb(_ c: RawColor, stroke: Bool) -> String {
             "\(Serializer.formatReal(c.r)) \(Serializer.formatReal(c.g)) \(Serializer.formatReal(c.b)) \(stroke ? "RG" : "rg") "
@@ -49,7 +51,14 @@ extension PDFiumDocument {
                 gids += g
                 advance += g.reduce(0.0) { $0 + Double(font.widths[$1] ?? 1000) / 1000 * size }
             }
-            fontRefs.append(PDFFontWriter.addFont(font, to: &update, tag: PDFFontWriter.subsetTag(for: font.program)))
+            let needed = Set(font.widths.keys)
+            let fonts = ctx.file.resolve(ctx.page.resources["Font"] ?? .null).dictValue ?? [:]
+            if let existing = existingFonts.first(where: { $0.postScriptName == font.postScriptName && needed.isSubset(of: $0.glyphs) && fonts[$0.resourceName] != nil }) {
+                reusedFontName = existing.resourceName
+                fontRecords.append(existing)
+            } else {
+                fontRefs.append(PDFFontWriter.addFont(font, to: &update, tag: PDFFontWriter.subsetTag(for: font.program)))
+            }
             block += rgb(color, stroke: false) + "BT /%FONT0% \(Serializer.formatReal(size)) Tf 1 0 0 1 \(Serializer.formatReal(x)) \(Serializer.formatReal(baseline)) Tm <"
                 + EmbeddedFontPackage.codes(for: gids).map { String(format: "%02X", $0) }.joined() + "> Tj ET "
             expected = PageRect(minX: x, minY: baseline + Double(font.descent) / 1000 * size, maxX: x + advance, maxY: baseline + Double(font.ascent) / 1000 * size)
@@ -72,7 +81,11 @@ extension PDFiumDocument {
 
         // Resources, then substitute the names we were given.
         let names = addResources(fonts: fontRefs, xobjects: xobjectRefs, page: ctx.page, file: ctx.file, update: &update)
+        if let reusedFontName { block = block.replacingOccurrences(of: "%FONT0%", with: reusedFontName) }
         for (i, name) in names.fonts.enumerated() { block = block.replacingOccurrences(of: "%FONT\(i)%", with: name) }
+        if case .text(_, _, _, _, _, let font) = object, reusedFontName == nil, let name = names.fonts.first {
+            fontRecords.append(EmbeddedFontRecord(postScriptName: font.postScriptName, resourceName: name, glyphs: Set(font.widths.keys)))
+        }
         for (i, name) in names.xobjects.enumerated() { block = block.replacingOccurrences(of: "%XOBJ\(i)%", with: name) }
 
         // Append to the last stream.
@@ -114,7 +127,7 @@ extension PDFiumDocument {
             Self.lastSpliceDecline = "ObjectInsert verify: bounds \(got) vs expected \(expected)"
             return nil
         }
-        return ObjectSpliceOutcome(data: updated, newBounds: [got])
+        return ObjectSpliceOutcome(data: updated, newBounds: [got], fonts: fontRecords)
     }
 
     /// Swaps the image behind an Image XObject `Do` for a new file. The object

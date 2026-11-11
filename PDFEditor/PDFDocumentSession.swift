@@ -212,6 +212,7 @@ final class PDFDocumentSession {
 
     func applyInsert(data: Data, request: InsertRequest) async -> ArrangeResult {
         let password = openPassword
+        let space = await pageSpace(request.pageIndex)
         let object: PDFiumDocument.NewObject
         switch request.kind {
         case .text(let text, let x, let baseline, let size, let family):
@@ -220,34 +221,64 @@ final class PDFDocumentSession {
                   let package = EmbeddedFontBuilder.package(for: face, text: text) else {
                 return .failed(String(localized: "No embeddable font is available for the new text."))
             }
-            object = .text(text, x: x, baseline: baseline, size: size, color: .black, font: package)
+            let p = space.toUser(x: x, y: baseline)
+            object = .text(text, x: p.x, baseline: p.y, size: size, color: .black, font: package)
         case .rectangle(let rect):
-            object = .rectangle(rect, fill: nil, stroke: .black, lineWidth: 1)
+            object = .rectangle(userRect(rect, space), fill: nil, stroke: .black, lineWidth: 1)
         case .line(let x0, let y0, let x1, let y1):
-            object = .line(x0: x0, y0: y0, x1: x1, y1: y1, stroke: .black, lineWidth: 1)
+            let a = space.toUser(x: x0, y: y0), b = space.toUser(x: x1, y: y1)
+            object = .line(x0: a.x, y0: a.y, x1: b.x, y1: b.y, stroke: .black, lineWidth: 1)
         case .image(let bytes, let rect):
-            object = .image(bytes, rect: rect)
+            object = .image(bytes, rect: userRect(rect, space))
         }
+        let knownFonts = embeddedFonts[request.pageIndex] ?? []
         let outcome = try? await PDFiumActor.run { () -> PDFiumDocument.ObjectSpliceOutcome? in
             let doc = try PDFiumDocument(data: data, password: password)
             defer { doc.close() }
-            return try doc.splicingInsert(originalData: data, pageIndex: request.pageIndex, object: object)
+            return try doc.splicingInsert(originalData: data, pageIndex: request.pageIndex, object: object, existingFonts: knownFonts)
         }
         guard let outcome else { return .failed(String(localized: "The content couldn’t be added to this page.")) }
+        remember(outcome.fonts, page: request.pageIndex)
         return .applied(outcome.data)
     }
 
+    /// The displayed↔user mapping of a page (identity unless the page is rotated).
+    private func pageSpace(_ index: Int) async -> PageSpace {
+        let rotation = await pageModel(index: index)?.rotation ?? 0
+        let size = index < pageSizes.count ? pageSizes[index] : PointSize(width: 612, height: 792)
+        return PageSpace(rotation: rotation, displayWidth: Double(size.width), displayHeight: Double(size.height))
+    }
+
+    private func userRect(_ r: EdgeRect, _ space: PageSpace) -> PDFiumDocument.PageRect {
+        let u = space.toUser(minX: r.minX, minY: r.minY, maxX: r.maxX, maxY: r.maxY)
+        return PDFiumDocument.PageRect(minX: u.minX, minY: u.minY, maxX: u.maxX, maxY: u.maxY)
+    }
+
+    private func userRect(_ r: PDFiumDocument.PageRect, _ space: PageSpace) -> PDFiumDocument.PageRect {
+        let u = space.toUser(minX: r.minX, minY: r.minY, maxX: r.maxX, maxY: r.maxY)
+        return PDFiumDocument.PageRect(minX: u.minX, minY: u.minY, maxX: u.maxX, maxY: u.maxY)
+    }
+
+    private func userTransform(_ t: Matrix?, _ space: PageSpace) -> Matrix? {
+        guard let t, !space.isIdentity else { return t }
+        let u = space.toUser(a: t.a, b: t.b, c: t.c, d: t.d, e: t.e, f: t.f)
+        return Matrix(a: u.a, b: u.b, c: u.c, d: u.d, e: u.e, f: u.f)
+    }
+
     /// Applies an Arrange-mode change to a copy of `data` as an incremental
-    /// update. Nothing else in the file changes.
+    /// update. Nothing else in the file changes. Requests arrive in displayed
+    /// coordinates; the splicers work in the page's user space.
     func applyArrange(data: Data, request: ArrangeRequest) async -> ArrangeResult {
         let password = openPassword
+        let space = await pageSpace(request.pageIndex)
+        let transform = userTransform(request.transform, space)
         switch request.target {
         case .objects(let indices):
             let outcome = try? await PDFiumActor.run { () -> PDFiumDocument.ObjectSpliceOutcome? in
                 let doc = try PDFiumDocument(data: data, password: password)
                 defer { doc.close() }
                 return try doc.splicingObjects(originalData: data, pageIndex: request.pageIndex, objectIndices: indices,
-                                               transform: request.transform, restyle: request.restyle ?? .init(), delete: request.delete)
+                                               transform: transform, restyle: request.restyle ?? .init(), delete: request.delete)
             }
             guard let outcome else {
                 let reason = await PDFiumActor.run { PDFiumDocument.lastSpliceDecline ?? "" }
@@ -256,10 +287,18 @@ final class PDFDocumentSession {
             }
             return .applied(outcome.data)
         case .rule(let indices, let vertical, let at, let delta):
+            // A displayed rule maps to a user-space rule: map one point on it and its direction.
+            let (uVertical, uAt, uDelta): (Bool, Double, Double) = {
+                guard !space.isIdentity else { return (vertical, at, delta) }
+                let p0 = vertical ? space.toUser(x: at, y: 0) : space.toUser(x: 0, y: at)
+                let p1 = vertical ? space.toUser(x: at + delta, y: 0) : space.toUser(x: 0, y: at + delta)
+                let userVertical = space.rotation % 2 == 0 ? vertical : !vertical
+                return userVertical ? (true, p0.x, p1.x - p0.x) : (false, p0.y, p1.y - p0.y)
+            }()
             let outcome = try? await PDFiumActor.run { () -> PDFiumDocument.ObjectSpliceOutcome? in
                 let doc = try PDFiumDocument(data: data, password: password)
                 defer { doc.close() }
-                return try doc.splicingRule(originalData: data, pageIndex: request.pageIndex, objectIndices: indices, vertical: vertical, at: at, delta: delta)
+                return try doc.splicingRule(originalData: data, pageIndex: request.pageIndex, objectIndices: indices, vertical: uVertical, at: uAt, delta: uDelta)
             }
             guard let outcome else { return .failed(String(localized: "This line can’t be moved losslessly.")) }
             // Column resize: the cells immediately right of the rule move with it;
@@ -288,10 +327,14 @@ final class PDFDocumentSession {
             }
             return .applied(bytes)
         case .pathEdit(let objectIndex, let edit):
+            let userEdit: PDFiumDocument.PathEdit = {
+                if case .insert(let after, let x, let y) = edit { let u = space.toUser(x: x, y: y); return .insert(afterPoint: after, x: u.x, y: u.y) }
+                return edit
+            }()
             let outcome = try? await PDFiumActor.run { () -> PDFiumDocument.ObjectSpliceOutcome? in
                 let doc = try PDFiumDocument(data: data, password: password)
                 defer { doc.close() }
-                return try doc.splicingPathEdit(originalData: data, pageIndex: request.pageIndex, objectIndex: objectIndex, edit: edit)
+                return try doc.splicingPathEdit(originalData: data, pageIndex: request.pageIndex, objectIndex: objectIndex, edit: userEdit)
             }
             guard let outcome else { return .failed(String(localized: "This shape can’t be reshaped losslessly.")) }
             return .applied(outcome.data)
@@ -304,15 +347,17 @@ final class PDFDocumentSession {
             guard let outcome else { return .failed(String(localized: "This image can’t be replaced (it is drawn inline or shares a structure with other content).")) }
             return .applied(outcome.data)
         case .points(let objectIndex, let moves):
+            var userMoves: [Int: (x: Double, y: Double)] = [:]
+            for (i, p) in moves { let u = space.toUser(x: p.x, y: p.y); userMoves[i] = (u.x, u.y) }
             let outcome = try? await PDFiumActor.run { () -> PDFiumDocument.ObjectSpliceOutcome? in
                 let doc = try PDFiumDocument(data: data, password: password)
                 defer { doc.close() }
-                return try doc.splicingPathPoints(originalData: data, pageIndex: request.pageIndex, moves: [objectIndex: moves])
+                return try doc.splicingPathPoints(originalData: data, pageIndex: request.pageIndex, moves: [objectIndex: userMoves])
             }
             guard let outcome else { return .failed(String(localized: "This shape can’t be reshaped losslessly.")) }
             return .applied(outcome.data)
         case .unit(let unit):
-            let bounds = PDFiumDocument.PageRect(minX: unit.bounds.minX, minY: unit.bounds.minY, maxX: unit.bounds.maxX, maxY: unit.bounds.maxY)
+            let bounds = userRect(unit.bounds, space)
             let alignment: PDFiumDocument.UnitAlignment = switch unit.alignment {
             case .left: .left
             case .center: .center
@@ -325,7 +370,7 @@ final class PDFDocumentSession {
                 return try doc.splicingUnit(originalData: data, pageIndex: request.pageIndex, objectIndices: unit.objectIndices,
                                             unitBounds: bounds, newText: request.delete ? "" : unit.flowingText,
                                             alignment: alignment, wrapsLines: unit.lines.count > 1,
-                                            color: request.restyle?.fill, rewriteAll: true, transform: request.transform)
+                                            color: request.restyle?.fill, rewriteAll: true, transform: transform)
             }
             guard let outcome, outcome.coverageSatisfied else {
                 return .failed(String(localized: "This text block can’t be moved losslessly."))
@@ -362,10 +407,17 @@ final class PDFDocumentSession {
     func pathPoints(pageIndex: Int, objectIndex: Int) async -> [PDFiumDocument.PathPoint]? {
         let password = openPassword
         guard let data = currentData else { return nil }
-        return try? await PDFiumActor.run {
+        let space = await pageSpace(pageIndex)
+        let points = try? await PDFiumActor.run {
             let doc = try PDFiumDocument(data: data, password: password)
             defer { doc.close() }
             return try doc.pathPoints(originalData: data, pageIndex: pageIndex, objectIndex: objectIndex)
+        }
+        guard let points else { return nil }
+        guard !space.isIdentity else { return points }
+        return points.map { p in
+            let d = space.toDisplay(x: p.x, y: p.y)
+            return PDFiumDocument.PathPoint(index: p.index, x: d.x, y: d.y, isControl: p.isControl)
         }
     }
 

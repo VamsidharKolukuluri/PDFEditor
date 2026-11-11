@@ -4,7 +4,7 @@
 
 ### Engine (`Scripts/test-packages.sh`)
 
-115 tests (several parameterized) passing, zero warnings, Swift 6 strict
+118 tests (several parameterized) passing, zero warnings, Swift 6 strict
 concurrency. Repeated full runs are stable.
 
 | Brief test | What is checked | Status |
@@ -37,6 +37,8 @@ concurrency. Repeated full runs are stable.
 | CFF subset | SF Mono / SF Pro Text programs shrink below half, header intact, re-subsetting is a fixed point; rendered by PDFium in the embedding tests | ✅ |
 | Diverse fixture | 3 pages: CJK Identity-H text splices; every non-text object on every page moves/deletes or declines only for a modelled reason; rotated page read-only; clipping path moves while later content stays clipped (render-sampled) | ✅ |
 | Font reuse | A second edit needing a subset of the first edit's glyphs reuses its font resource; the update stays under 1.5 KB | ✅ |
+| Rotated pages | PageSpace round-trips all four rotations; the rotated page's text block sits inside the displayed page and moves 30/−10 pt on screen through the mapped transform | ✅ |
+| Performance | 300-page file: parse < 0.5 s, page model < 0.5 s, splice on page 151 < 0.8 s | ✅ |
 | PDFSyntax | Lexer/parser, Flate round trip, PNG predictor, ASCII filters, pages + content via xref table and xref stream (object streams), broken-xref reconstruction, incremental update on both xref styles | ✅ |
 | Consecutive cells | Editing R3C1, R3C2, R3C3 one after another all apply (PDFium's generated trailing space is not a coverage failure) | ✅ |
 | Fidelity | Header band colour and coloured text survive an edit | ✅ |
@@ -108,7 +110,7 @@ number; save; reopen in Preview and one other viewer; note anything wrong.
 | Chrome "Save as PDF" | — |
 | LaTeX (Type 1 fonts) | — |
 | Scanned PDF with OCR layer (OCR text must not be editable) | — |
-| Rotated page (shown, not editable, reason on hover) | — |
+| Rotated page (objects arrangeable, text read-only with reason) | — |
 | Password-protected file | — |
 | Digitally signed file (warning before first edit) | — |
 | 300-page file (performance budgets) | — |

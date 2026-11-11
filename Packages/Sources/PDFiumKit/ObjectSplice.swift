@@ -23,6 +23,8 @@ extension PDFiumDocument {
         public let data: Data
         /// Page-space bounds of the edited objects afterwards (empty for delete).
         public let newBounds: [PageRect]
+        /// Fonts available on the page afterwards (new or reused), for the caller's registry.
+        public var fonts: [EmbeddedFontRecord] = []
     }
 
     /// Transforms (page space, applied to the objects' current placement), restyles

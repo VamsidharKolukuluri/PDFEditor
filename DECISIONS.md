@@ -334,6 +334,20 @@ later edit whose glyphs are a subset reuses the resource name without writing
 a font. A new glyph set still gets a fresh (sparse) subset. The registry is per
 document: reopening a different file clears it.
 
+**Rotated pages (2026-11-11):** PDFium reports glyph and object geometry in
+the page's unrotated user space but renders /Rotate; the two never lined up, so
+rotated pages were read-only. `PageSpace` maps between the two (points, boxes,
+affine transforms, with user size derived from the displayed size and the
+rotation). Extraction stays in user space; `PageModelBuilder` presents every box
+in displayed space when the page is rotated, and the session maps Arrange and
+Insert requests back to user space before the splicers see them (rules swap
+orientation; path points come back mapped). Result: everything on a rotated
+page can be moved, resized, restyled or deleted; in-place text editing stays
+off there (the baselines run across the screen) and text insertion too.
+Also: TrueType subsets drop the hinting programs (cvt/fpgm/prep — most of a
+subset's bytes; PDF rasterisers don't use them), and inserted text reuses
+already-embedded fonts like edits do.
+
 Milestones: M7 content-stream splicer (text first, drop FidelityGuard
 re-pinning); M8 object selection, move and resize for images and vector paths
 (matrix edits), with handles; M9 path editing (segments/points, stroke/fill);

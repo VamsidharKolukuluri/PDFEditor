@@ -32,6 +32,8 @@ geometry, with CoreText for font matching.
   to place at a default size or drag to size it; the new object is selected and
   editable at once. **Replace Image…** swaps a picture while keeping its frame.
 - Password-protected files get the same lossless treatment and stay protected.
+- Rotated pages: everything can be moved, resized, restyled or deleted; text on
+  them is read-only for now.
 - Every change is one undo step; saving writes the updated bytes as they are.
 
 ## Requirements

@@ -110,3 +110,74 @@ public struct RawPageData: Sendable {
 
     public var isRotated: Bool { rotation % 4 != 0 }
 }
+
+
+/// Maps between a page's unrotated user space (what the content stream and the
+/// splicers use) and its displayed space (what PDFium renders and the model
+/// reports, honouring /Rotate). Both are PDF-style, y up.
+public struct PageSpace: Sendable, Equatable {
+    /// 0, 1, 2, 3 = 0°, 90°, 180°, 270° clockwise.
+    public let rotation: Int
+    /// Unrotated (user space) page size.
+    public let userWidth: Double, userHeight: Double
+
+    public init(rotation: Int, userWidth: Double, userHeight: Double) {
+        self.rotation = ((rotation % 4) + 4) % 4
+        self.userWidth = userWidth
+        self.userHeight = userHeight
+    }
+
+    /// From the displayed size (as PDFium reports it) and the rotation.
+    public init(rotation: Int, displayWidth: Double, displayHeight: Double) {
+        let r = ((rotation % 4) + 4) % 4
+        self.rotation = r
+        if r % 2 == 1 { userWidth = displayHeight; userHeight = displayWidth } else { userWidth = displayWidth; userHeight = displayHeight }
+    }
+
+    public var isIdentity: Bool { rotation == 0 }
+
+    public func toDisplay(x: Double, y: Double) -> (x: Double, y: Double) {
+        switch rotation {
+        case 1: return (y, userWidth - x)
+        case 2: return (userWidth - x, userHeight - y)
+        case 3: return (userHeight - y, x)
+        default: return (x, y)
+        }
+    }
+
+    public func toUser(x: Double, y: Double) -> (x: Double, y: Double) {
+        switch rotation {
+        case 1: return (userWidth - y, x)
+        case 2: return (userWidth - x, userHeight - y)
+        case 3: return (y, userHeight - x)
+        default: return (x, y)
+        }
+    }
+
+    public func toDisplay(minX: Double, minY: Double, maxX: Double, maxY: Double) -> (minX: Double, minY: Double, maxX: Double, maxY: Double) {
+        let a = toDisplay(x: minX, y: minY), b = toDisplay(x: maxX, y: maxY)
+        return (min(a.x, b.x), min(a.y, b.y), max(a.x, b.x), max(a.y, b.y))
+    }
+
+    public func toUser(minX: Double, minY: Double, maxX: Double, maxY: Double) -> (minX: Double, minY: Double, maxX: Double, maxY: Double) {
+        let a = toUser(x: minX, y: minY), b = toUser(x: maxX, y: maxY)
+        return (min(a.x, b.x), min(a.y, b.y), max(a.x, b.x), max(a.y, b.y))
+    }
+
+    /// A displayed-space affine transform `(a b c d e f)` expressed in user space:
+    /// R⁻¹ · T · R.
+    public func toUser(a: Double, b: Double, c: Double, d: Double, e: Double, f: Double) -> (a: Double, b: Double, c: Double, d: Double, e: Double, f: Double) {
+        func apply(_ m: (Double, Double, Double, Double, Double, Double), _ x: Double, _ y: Double) -> (Double, Double) {
+            (m.0 * x + m.2 * y + m.4, m.1 * x + m.3 * y + m.5)
+        }
+        // Build T_user by mapping three points: user → display → T → user.
+        func through(_ x: Double, _ y: Double) -> (Double, Double) {
+            let d0 = toDisplay(x: x, y: y)
+            let t = apply((a, b, c, d, e, f), d0.x, d0.y)
+            let u = toUser(x: t.0, y: t.1)
+            return (u.x, u.y)
+        }
+        let o = through(0, 0), px = through(1, 0), py = through(0, 1)
+        return (px.0 - o.0, px.1 - o.1, py.0 - o.0, py.1 - o.1, o.0, o.1)
+    }
+}

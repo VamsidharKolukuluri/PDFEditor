@@ -13,6 +13,9 @@ extension PDFiumDocument {
         public var x: Double
         public var y: Double
         public var isControl: Bool
+        public init(index: Int, x: Double, y: Double, isControl: Bool) {
+            self.index = index; self.x = x; self.y = y; self.isControl = isControl
+        }
     }
 
     /// The editable points of a path object, in page space (points, y up).

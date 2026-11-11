@@ -4,7 +4,7 @@ import Foundation
 /// Reduces a TrueType sfnt to the glyphs a document uses. Glyph ids are kept
 /// (dropped glyphs become empty), so the PDF can use `/CIDToGIDMap /Identity`
 /// and the font's own metrics stay valid. Composite glyphs pull in their
-/// components. Only the tables a PDF viewer needs are kept.
+/// components. Only the tables a PDF viewer needs are kept (no hinting).
 public enum TrueTypeSubsetter {
     private struct Table { let tag: UInt32; let offset: Int; let length: Int }
 
@@ -81,7 +81,9 @@ public enum TrueTypeSubsetter {
         var out: [(tag: CTFontTableTag, data: Data)] = [
             (tag("head"), newHead), (tag("loca"), newLoca), (tag("glyf"), newGlyf),
         ]
-        for name in ["hhea", "hmtx", "maxp", "cvt ", "fpgm", "prep", "post"] {
+        // No cvt/fpgm/prep: PDF viewers rasterise unhinted, and the hinting
+        // programs are typically most of a subset's bytes.
+        for name in ["hhea", "hmtx", "maxp", "post"] {
             if let t = tables[tag(name)] { out.append((t.tag, Data(bytes[t.offset..<t.offset + t.length]))) }
         }
         out.sort { $0.tag < $1.tag }
