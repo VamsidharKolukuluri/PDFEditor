@@ -385,6 +385,8 @@ struct PDFCanvasView: NSViewRepresentable {
                     case "undo": sendKey("z", keyCode: 6, flags: .command)
                     case "redo": sendKey("z", keyCode: 6, flags: [.command, .shift])
                     case "delete": sendKey("\u{7f}", keyCode: 51)
+                    case "tab": sendKey("\t", keyCode: 48)
+                    case "shifttab": sendKey("\t", keyCode: 48, flags: .shift)
                     default: break
                     }
                 case "fit":
@@ -714,16 +716,75 @@ struct PDFCanvasView: NSViewRepresentable {
             inspectOverlay?.needsDisplay = true
         }
 
+        /// Everything selectable on a page, in reading order (top-left first).
+        private func selectableItems(onPage index: Int) -> [ArrangeSelection] {
+            guard let model = models[index] else { return [] }
+            var items: [ArrangeSelection] = []
+            for image in model.images where image.objectIndex >= 0 {
+                items.append(ArrangeSelection(pageIndex: index, kind: .image, objectIndices: [image.objectIndex], bounds: image.bounds))
+            }
+            for form in model.forms {
+                items.append(ArrangeSelection(pageIndex: index, kind: .form, objectIndices: [form.objectIndex], bounds: form.bounds))
+            }
+            for shape in model.shapes {
+                for part in shape.parts {
+                    items.append(ArrangeSelection(pageIndex: index, kind: .shape, objectIndices: [part.objectIndex], bounds: part.bounds,
+                                                  fillColor: part.fillColor, strokeColor: part.strokeColor, lineWidth: part.hasStroke ? part.lineWidth : nil))
+                }
+            }
+            for unit in model.units where !unit.objectIndices.isEmpty {
+                items.append(ArrangeSelection(pageIndex: index, kind: .text, objectIndices: unit.objectIndices, bounds: unit.bounds, unit: unit))
+            }
+            return items.sorted { a, b in
+                abs(a.bounds.maxY - b.bounds.maxY) > 2 ? a.bounds.maxY > b.bounds.maxY : a.bounds.minX < b.bounds.minX
+            }
+        }
+
+        /// Tab / ⇧Tab: select the next (or previous) object on the visible page.
+        func selectNeighbouringObject(forward: Bool) {
+            let pageIndex = selection?.pageIndex ?? pageLayout().first { $0.frame.intersects(scrollView?.contentView.bounds ?? .zero) }?.index ?? 0
+            let items = selectableItems(onPage: pageIndex)
+            guard !items.isEmpty else { return }
+            let current = selection.flatMap { sel in items.firstIndex { $0.objectIndices == sel.objectIndices } }
+            let next: Int
+            if let current { next = (current + (forward ? 1 : items.count - 1)) % items.count } else { next = forward ? 0 : items.count - 1 }
+            setSelection(items[next])
+            if let rect = selectionDocumentRect() { documentView?.scrollToVisible(rect.insetBy(dx: -40, dy: -40)) }
+        }
+
+        /// What VoiceOver says for the current selection.
+        private func describe(_ sel: ArrangeSelection) -> String {
+            let w = sel.bounds.maxX - sel.bounds.minX, h = sel.bounds.maxY - sel.bounds.minY
+            let size = String(format: "%.0f by %.0f points", w, h)
+            if !sel.members.isEmpty { return String(localized: "\(sel.members.count + 1) objects selected, \(size)") }
+            switch sel.kind {
+            case .text:
+                let text = sel.unit?.text.prefix(40) ?? ""
+                return String(localized: "Text block selected, \(String(text)), \(size)")
+            case .image: return String(localized: "Image selected, \(size)")
+            case .form: return String(localized: "Drawing selected, \(size)")
+            case .shape: return String(localized: "Shape selected, \(size)")
+            }
+        }
+
+        private func announce(_ message: String) {
+            guard NSWorkspace.shared.isVoiceOverEnabled else { return }
+            NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
+                                 userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+        }
+
         private func setSelection(_ sel: ArrangeSelection?) {
             if sel?.objectIndices != selection?.objectIndices || sel?.pageIndex != selection?.pageIndex {
                 selectionPoints = [:]
                 pointEditing = false
                 if let sel, sel.kind == .shape { loadSelectionPoints(for: sel) }
             }
+            let changed = sel?.objectIndices != selection?.objectIndices || sel?.members.count != selection?.members.count
             selection = sel
             hoverRule = nil
             if viewer.selection != sel { viewer.selection = sel }
             inspectOverlay?.needsDisplay = true
+            if changed, let sel { announce(describe(sel)) }
         }
 
         private func loadSelectionPoints(for sel: ArrangeSelection) {
@@ -1630,6 +1691,16 @@ final class PageStackView: NSView {
     override func accessibilityRole() -> NSAccessibility.Role? { .group }
     override func accessibilityLabel() -> String? { String(localized: "Document pages") }
 
+    override func accessibilityValue() -> Any? {
+        guard let coordinator, coordinator.arrangeEnabled else { return nil }
+        guard let selection = coordinator.selection else { return String(localized: "Arrange mode. Nothing selected. Press Tab to select an object.") }
+        return String(localized: "Arrange mode. \(selection.title) selected. Arrow keys move it, Delete removes it.")
+    }
+
+    override func accessibilityHelp() -> String? {
+        String(localized: "Click text to edit it. In Arrange mode, Tab selects the next object, arrows move it, Delete removes it.")
+    }
+
     override func accessibilityChildren() -> [Any]? {
         let views = super.accessibilityChildren() ?? []
         let units: [Any] = coordinator?.accessibilityElements(parent: self) ?? []
@@ -1737,6 +1808,11 @@ final class PageStackView: NSView {
             case 126: coordinator.nudgeSelection(dx: 0, dy: step); return
             default: break
             }
+        }
+        if let coordinator, coordinator.arrangeEnabled, event.keyCode == 48,
+           event.modifierFlags.intersection([.command, .control, .option]).isEmpty {
+            coordinator.selectNeighbouringObject(forward: !event.modifierFlags.contains(.shift)) // tab
+            return
         }
         if event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
            event.charactersIgnoringModifiers?.lowercased() == "i" {
