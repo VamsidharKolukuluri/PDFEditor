@@ -120,18 +120,18 @@ unchanged, that an applied splice keeps the original bytes as a prefix and
 re-opens, and that **Quartz** (an engine unrelated to PDFium and to our writer)
 still reads and renders the result.
 
-Run of 2026-11-11 over 92 PDFs shipped with macOS and installed apps
-(manuals, licences, acknowledgements, UI assets — Word, InDesign, Quartz,
-LaTeX and Distiller producers):
+Run of 2026-11-11 over 260 PDFs shipped with macOS and installed apps
+(manuals, licences, acknowledgements, regulatory notices, UI assets — Word,
+InDesign, Quartz, LaTeX and Distiller producers):
 
 | Measure | Result |
 |---|---|
-| Parsed by our own syntax layer, page count equal to PDFium's | 92 / 92 |
+| Parsed by our own syntax layer, page count equal to PDFium's | 260 / 260 |
 | Needed xref reconstruction | 0 |
-| Text edits applied with verification | 48 / 49 (the one refusal: no available font could draw the new characters) |
-| Object moves applied with verification | 67 / 67 |
-| Page rotate + delete applied (multi-page files) | 51 / 51, MediaBox preserved |
-| Edited files re-read and rendered by Quartz | all (48 cross-checked) |
+| Text edits applied with verification | 112 / 114 (the two refusals: no available font could draw the new characters) |
+| Object moves applied with verification | 234 / 234 |
+| Page rotate + delete applied (multi-page files) | 98 / 98, MediaBox preserved |
+| Edited files re-read and rendered by Quartz | all (112 cross-checked) |
 | Crashes, hangs, unverified writes | 0 |
 
 `Scripts/app-smoke.sh DIR [count]` drives the built app over the same files with
