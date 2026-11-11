@@ -391,6 +391,20 @@ same fifty operations went from 284 KB with eight fonts to 157 KB with two
 against 421 KB for the whole face, so one edit costs a little more and every
 edit after it costs nothing.
 
+**App-level smoke on real documents (2026-11-11):** `Scripts/app-smoke.sh`
+drives the built app over a directory of PDFs with one script that works on any
+document (`#text` and `#object` targets pick whatever the page has). Ten of the
+largest corpus files ran a full session — edit, arrange, Tab, duplicate,
+delete, undo, rotate, undo — with no crashes. It found two real things. Page
+rotation was rewriting every page dictionary (+56 KB on a 20-page file) because
+the tree was always flattened; flattening now happens only when the page list
+actually changes and the tree is nested, so a rotation touches one object.
+And the first text unit of one licence PDF is Arabic: the editor let the user
+type into it and the engine then refused the result. Units whose text is in a
+script that needs shaping or reordering — Arabic, Hebrew, Syriac, Thaana, NKo
+and the Indic scripts — are now marked not editable with the script named, the
+same way rotated text is. They can still be moved, scaled and deleted.
+
 Milestones: M7 content-stream splicer (text first, drop FidelityGuard
 re-pinning); M8 object selection, move and resize for images and vector paths
 (matrix edits), with handles; M9 path editing (segments/points, stroke/fill);

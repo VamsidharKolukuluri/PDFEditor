@@ -71,33 +71,51 @@ public enum PageTreeEditor {
             inserted = (blank.position, ref)
         }
 
-        // Write each surviving page with its inherited attributes resolved and
-        // its parent pointing at the (new) flat root.
+        // Flattening is only needed when a page's parent chain changes — that is,
+        // when the tree is nested and the order or membership changes. A rotation
+        // on an already-flat tree should touch one object, not every page.
+        let treeIsFlat = pages.allSatisfy { $0.dict["Parent"]?.referenceValue == rootRef }
+        let membershipChanges = order != Array(pages.indices) || inserted != nil
+        let mustFlatten = !treeIsFlat && (membershipChanges || inserted != nil)
+
         var kids: [PDFObject] = []
         for index in order {
             let page = pages[index]
             var dict = page.dict
-            dict["Parent"] = .reference(rootRef)
-            if dict["Resources"] == nil { dict["Resources"] = .dictionary(page.resources) }
-            for key in ["MediaBox", "CropBox"] where dict[key] == nil {
-                if let value = inheritedValue(key, of: page, in: file) { dict[key] = value }
+            var changed = false
+            if mustFlatten, dict["Parent"]?.referenceValue != rootRef {
+                dict["Parent"] = .reference(rootRef)
+                if dict["Resources"] == nil { dict["Resources"] = .dictionary(page.resources); changed = true }
+                for key in ["MediaBox", "CropBox"] where dict[key] == nil {
+                    if let value = inheritedValue(key, of: page, in: file) { dict[key] = value; changed = true }
+                }
+                if dict["Rotate"] == nil, let value = inheritedValue("Rotate", of: page, in: file) { dict["Rotate"] = value }
+                changed = true
             }
-            let base = dict["Rotate"]?.intValue ?? inheritedValue("Rotate", of: page, in: file)?.intValue ?? 0
-            let turns = base / 90 + (extraRotation[index] ?? 0)
-            let normalized = ((turns % 4) + 4) % 4 * 90
-            if normalized != 0 || dict["Rotate"] != nil { dict["Rotate"] = .integer(normalized) }
-            update.replace(page.ref, with: .dictionary(dict))
+            if let turns = extraRotation[index] {
+                let base = dict["Rotate"]?.intValue ?? inheritedValue("Rotate", of: page, in: file)?.intValue ?? 0
+                let normalized = ((base / 90 + turns) % 4 + 4) % 4 * 90
+                dict["Rotate"] = .integer(normalized)
+                changed = true
+            }
+            if changed { update.replace(page.ref, with: .dictionary(dict)) }
             kids.append(.reference(page.ref))
         }
         if let inserted {
             kids.insert(.reference(inserted.ref), at: min(inserted.position, kids.count))
         }
 
-        update.replace(rootRef, with: .dictionary([
-            "Type": .name("Pages"),
-            "Kids": .array(kids),
-            "Count": .integer(kids.count),
-        ]))
+        // The root only needs rewriting when the page list changes, or when the
+        // tree is being flattened into it.
+        if membershipChanges || mustFlatten {
+            var root = file.resolve(.reference(rootRef)).dictValue ?? [:]
+            if mustFlatten { root = ["Type": .name("Pages")] }
+            root["Type"] = .name("Pages")
+            root["Kids"] = .array(kids)
+            root["Count"] = .integer(kids.count)
+            root["Parent"] = nil
+            update.replace(rootRef, with: .dictionary(root))
+        }
 
         // Outlines and named destinations can point at a removed page; leaving
         // them is legal (viewers ignore dangling destinations), but the page

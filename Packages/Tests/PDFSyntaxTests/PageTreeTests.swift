@@ -35,6 +35,17 @@ import Testing
         return out
     }
 
+    /// An attribute as the page effectively sees it, wherever it is stored.
+    private func effective(_ key: String, _ page: PDFFile.Page, _ file: PDFFile) -> PDFObject? {
+        var node = page.dict
+        for _ in 0..<32 {
+            if let value = node[key] { return file.resolve(value) }
+            guard let parent = node["Parent"]?.referenceValue, let d = file.resolve(.reference(parent)).dictValue else { return nil }
+            node = d
+        }
+        return nil
+    }
+
     private func texts(_ data: Data) throws -> [String] {
         let file = try PDFFile(data: data)
         return try file.pages().map { page in
@@ -43,21 +54,37 @@ import Testing
         }
     }
 
+    /// Reordering a nested tree flattens it; every page must keep the size,
+    /// rotation and resources it used to inherit.
     @Test func inheritedAttributesSurviveFlattening() throws {
         let data = Self.threePages()
         let file = try PDFFile(data: data)
         #expect(try file.pages().count == 3)
-        let result = try PageTreeEditor.apply(.reorder([0, 1, 2]), to: file)
+        let result = try PageTreeEditor.apply(.reorder([2, 1, 0]), to: file)
         #expect(result.starts(with: data))
         let after = try PDFFile(data: result)
         let pages = try after.pages()
         #expect(pages.count == 3)
         for page in pages {
-            // MediaBox and Rotate came from the grandparent; Resources from the parent.
-            #expect(after.resolve(page.dict["MediaBox"] ?? .null).arrayValue?.compactMap { $0.intValue } == [0, 0, 300, 200])
-            #expect(page.dict["Rotate"]?.intValue == 90)
+            #expect(effective("MediaBox", page, after)?.arrayValue?.compactMap { $0.intValue } == [0, 0, 300, 200])
+            #expect(effective("Rotate", page, after)?.intValue == 90)
             #expect(page.resources["Font"]?["F1"] != nil)
         }
+    }
+
+    /// An operation that changes nothing writes nothing beyond the trailer, and
+    /// a rotation touches the rotated page rather than every page.
+    @Test func updatesStaySmall() throws {
+        let data = Self.threePages()
+        let noOp = try PageTreeEditor.apply(.reorder([0, 1, 2]), to: try PDFFile(data: data))
+        #expect(noOp.count - data.count < 400, "a no-op reorder added \(noOp.count - data.count) bytes")
+        let rotated = try PageTreeEditor.apply(.rotate(IndexSet(integer: 1), quarterTurns: 1), to: try PDFFile(data: data))
+        #expect(rotated.count - data.count < 600, "rotating one page added \(rotated.count - data.count) bytes")
+        let after = try PDFFile(data: rotated)
+        let pages = try after.pages()
+        #expect(effective("Rotate", pages[1], after)?.intValue == 180)
+        #expect(effective("Rotate", pages[0], after)?.intValue == 90)
+        #expect(effective("Rotate", pages[2], after)?.intValue == 90)
     }
 
     @Test func deleteKeepsTheOthersIntact() throws {
@@ -78,13 +105,15 @@ import Testing
     @Test func rotateAddsQuarterTurnsAndNormalises() throws {
         let data = Self.threePages()
         let once = try PageTreeEditor.apply(.rotate(IndexSet(integer: 0), quarterTurns: 1), to: try PDFFile(data: data))
-        let pages = try PDFFile(data: once).pages()
-        #expect(pages[0].dict["Rotate"]?.intValue == 180)   // inherited 90 + 90
-        #expect(pages[1].dict["Rotate"]?.intValue == 90)
+        let onceFile = try PDFFile(data: once)
+        let pages = try onceFile.pages()
+        #expect(effective("Rotate", pages[0], onceFile)?.intValue == 180)   // inherited 90 + 90
+        #expect(effective("Rotate", pages[1], onceFile)?.intValue == 90)
         // Three more turns comes back to where it started.
         var data2 = once
         for _ in 0..<3 { data2 = try PageTreeEditor.apply(.rotate(IndexSet(integer: 0), quarterTurns: 1), to: try PDFFile(data: data2)) }
-        #expect(try PDFFile(data: data2).pages()[0].dict["Rotate"]?.intValue == 90)
+        let finalFile = try PDFFile(data: data2)
+        #expect(effective("Rotate", try finalFile.pages()[0], finalFile)?.intValue == 90)
     }
 
     @Test func insertBlankPage() throws {
@@ -95,7 +124,7 @@ import Testing
         #expect(pages.count == 4)
         let blank = try after.contentStreams(of: pages[1])
         #expect(blank.first?.data.isEmpty ?? true)
-        #expect(after.resolve(pages[1].dict["MediaBox"] ?? .null).arrayValue?.compactMap { $0.intValue } == [0, 0, 300, 200])
+        #expect(effective("MediaBox", pages[1], after)?.arrayValue?.compactMap { $0.intValue } == [0, 0, 300, 200])
         #expect(try texts(result)[2].contains("Page 2"))
     }
 

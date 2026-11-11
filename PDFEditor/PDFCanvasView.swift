@@ -408,6 +408,8 @@ struct PDFCanvasView: NSViewRepresentable {
                     }
                 case "page":
                     viewer.jumpTarget = Int(argument) ?? 0
+                case "applyedit":
+                    viewer.pendingEditCommand = .apply
                 case "arrangecmd":
                     viewer.pendingArrangeCommand = argument == "delete" ? .delete : .duplicate
                 case "insert":
@@ -492,6 +494,20 @@ struct PDFCanvasView: NSViewRepresentable {
             if prefix.hasPrefix("#") {
                 for layout in pageLayout() {
                     guard let model = models[layout.index] else { continue }
+                    if prefix == "#text" {
+                        // The first editable text unit with a few characters in it.
+                        guard let unit = model.units.first(where: { $0.editable && $0.text.count >= 3 }) else { continue }
+                        let rect = documentRect(for: unit.bounds, layout: layout, zoom: zoom)
+                        return debugWindow(CGPoint(x: rect.minX + min(12, rect.width / 3), y: rect.midY))
+                    }
+                    if prefix == "#object" {
+                        // The first image, form or shape part — whatever Arrange can grab.
+                        let bounds = model.images.first.map(\.bounds) ?? model.forms.first.map(\.bounds)
+                            ?? model.shapes.flatMap(\.parts).max { $0.bounds.width * $0.bounds.height < $1.bounds.width * $1.bounds.height }?.bounds
+                        guard let b = bounds else { continue }
+                        let rect = documentRect(for: b, layout: layout, zoom: zoom)
+                        return debugWindow(CGPoint(x: rect.midX, y: model.images.isEmpty && model.forms.isEmpty ? rect.minY : rect.midY))
+                    }
                     let bounds: EdgeRect?
                     if prefix == "#vertex" {
                         // The lowest-left anchor of the current selection (point editing must be on).

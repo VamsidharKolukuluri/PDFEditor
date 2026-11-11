@@ -62,3 +62,24 @@ struct DetectionTests {
         #expect(model.shapes.count == 2)
     }
 }
+
+@Suite struct ComplexScriptTests {
+    private func line(_ text: String) -> LineSegment {
+        LineSegment(runs: [Run(text: text, fontName: "F", fontSize: 12, color: .black, fontWeight: 400, italic: false,
+                               isEmbedded: true, fontID: 1, textObjectIndex: 0, objectIndices: [0],
+                               baselineOffset: 0, minX: 0, maxX: 10)],
+                    baselineY: 0, bounds: EdgeRect(minX: 0, minY: 0, maxX: 10, maxY: 10), fontSize: 12)
+    }
+
+    @Test func shapedAndReorderedScriptsAreNamed() {
+        #expect(PageModelBuilder.complexScript(in: [line("العربية")]) == "Arabic")
+        #expect(PageModelBuilder.complexScript(in: [line("עברית")]) == "Hebrew")
+        #expect(PageModelBuilder.complexScript(in: [line("हिन्दी")]) == "Devanagari")
+        #expect(PageModelBuilder.complexScript(in: [line("தமிழ்")]) == "Tamil")
+        // Latin, Greek, Cyrillic, CJK and Thai are laid out left to right without
+        // reordering, so they stay editable.
+        for text in ["Hello", "Ελληνικά", "Русский", "日本語の文字", "한국어", "ไทย"] {
+            #expect(PageModelBuilder.complexScript(in: [line(text)]) == nil, "\(text)")
+        }
+    }
+}

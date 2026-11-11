@@ -279,6 +279,11 @@ public enum PageModelBuilder {
                 editable = false; reason = "Text on a rotated page can’t be edited yet."
             } else if segs.contains(where: { $0.hasRotatedGlyph }) {
                 editable = false; reason = "Rotated text can’t be edited yet."
+            } else if let script = complexScript(in: lines) {
+                // Right-to-left and Indic text is reordered and shaped between the
+                // characters and the glyphs on the page. Editing it would need a
+                // shaping engine; offering it would only produce broken text.
+                editable = false; reason = "\(script) text can’t be edited yet."
             }
 
             let objectIndices = Set(segs.flatMap { $0.runs.flatMap(\.objectIndices) })
@@ -397,6 +402,38 @@ public enum PageModelBuilder {
             id += 1
         }
         return shapes
+    }
+
+    /// The name of a script in `lines` that needs shaping or reordering, if any.
+    static func complexScript(in lines: [LineSegment]) -> String? {
+        for line in lines {
+            for scalar in line.text.unicodeScalars {
+                switch scalar.value {
+                case 0x0590...0x05FF, 0xFB1D...0xFB4F: return String(localized: "Hebrew")
+                case 0x0600...0x06FF, 0x0750...0x077F, 0x08A0...0x08FF, 0xFB50...0xFDFF, 0xFE70...0xFEFF:
+                    return String(localized: "Arabic")
+                case 0x0700...0x074F: return String(localized: "Syriac")
+                case 0x0780...0x07BF: return String(localized: "Thaana")
+                case 0x07C0...0x07FF: return String(localized: "NKo")
+                case 0x0900...0x097F: return String(localized: "Devanagari")
+                case 0x0980...0x09FF: return String(localized: "Bengali")
+                case 0x0A00...0x0A7F: return String(localized: "Gurmukhi")
+                case 0x0A80...0x0AFF: return String(localized: "Gujarati")
+                case 0x0B00...0x0B7F: return String(localized: "Odia")
+                case 0x0B80...0x0BFF: return String(localized: "Tamil")
+                case 0x0C00...0x0C7F: return String(localized: "Telugu")
+                case 0x0C80...0x0CFF: return String(localized: "Kannada")
+                case 0x0D00...0x0D7F: return String(localized: "Malayalam")
+                case 0x0D80...0x0DFF: return String(localized: "Sinhala")
+                case 0x0E80...0x0EFF: return String(localized: "Lao")
+                case 0x0F00...0x0FFF: return String(localized: "Tibetan")
+                case 0x1780...0x17FF: return String(localized: "Khmer")
+                case 0x1000...0x109F: return String(localized: "Myanmar")
+                default: continue
+                }
+            }
+        }
+        return nil
     }
 
     // MARK: - Small statistics helpers

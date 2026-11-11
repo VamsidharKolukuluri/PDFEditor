@@ -34,7 +34,8 @@ geometry, with CoreText for font matching.
   editable at once. **Replace Image…** swaps a picture while keeping its frame.
 - Password-protected files get the same lossless treatment and stay protected.
 - Rotated pages: everything can be moved, resized, restyled or deleted; text on
-  them is read-only for now.
+  them is read-only for now, as is text in scripts that need shaping or
+  reordering (Arabic, Hebrew, the Indic scripts) — the app says so on hover.
 - **Pages:** the Page menu (or right-click a thumbnail) rotates (⌘[ / ⌘]), reorders
   (⌥⌘↑ / ⌥⌘↓), inserts a blank page and deletes — all as incremental updates.
 - **⌘D duplicates** the selection (objects or text blocks); Help › Editing Guide lists every gesture and key.
