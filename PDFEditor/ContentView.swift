@@ -262,6 +262,7 @@ struct DocumentView: View {
     }
 
     private func show(_ notice: EditNotice) {
+        Logger(subsystem: "com.example.pdfeditor", category: "Edit").debug("notice: \(notice.message, privacy: .public)")
         if reduceMotion { editNotice = notice } else { withAnimation { editNotice = notice } }
     }
 

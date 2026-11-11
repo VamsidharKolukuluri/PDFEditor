@@ -382,6 +382,8 @@ struct PDFCanvasView: NSViewRepresentable {
                     case "escape": sendKey("\u{1b}", keyCode: 53)
                     case "selectall": sendKey("a", keyCode: 0, flags: .command)
                     case "duplicate": sendKey("d", keyCode: 2, flags: .command)
+                    case "undo": sendKey("z", keyCode: 6, flags: .command)
+                    case "redo": sendKey("z", keyCode: 6, flags: [.command, .shift])
                     case "delete": sendKey("\u{7f}", keyCode: 51)
                     default: break
                     }
@@ -392,6 +394,8 @@ struct PDFCanvasView: NSViewRepresentable {
                     log.debug("models loaded: [\(summary, privacy: .public)] pages=\(self.pageViews.count, privacy: .public) state=\(String(describing: self.session.state), privacy: .public) selection=\(self.selection?.title ?? "none", privacy: .public) indices=\(String(describing: self.selection?.objectIndices ?? []), privacy: .public) pending=\(self.pendingReselect != nil, privacy: .public)")
                 case "arrange":
                     viewer.arrangeMode = argument != "off"
+                case "arrangecmd":
+                    viewer.pendingArrangeCommand = argument == "delete" ? .delete : .duplicate
                 case "insert":
                     switch argument {
                     case "text": viewer.insertTool = .text
@@ -1191,6 +1195,7 @@ struct PDFCanvasView: NSViewRepresentable {
         /// that a copied text line isn't read as a second line of the original),
         /// which become the selection.
         func duplicateSelection() {
+            Self.arrangeLog.debug("duplicateSelection selection=\(self.selection?.title ?? "none", privacy: .public)")
             guard let sel = selection else { return }
             let offset = Matrix(a: 1, b: 0, c: 0, d: 1, e: 20, f: -20)
             var copy = sel

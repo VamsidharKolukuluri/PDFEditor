@@ -247,6 +247,20 @@ final class PDFDocumentSession {
         return .applied(outcome.data)
     }
 
+    /// Re-resolves a text unit against the page as it is now. A selection can
+    /// carry a unit captured before an earlier edit; its object indices would
+    /// then point at the wrong objects. Matching by centre keeps edits working
+    /// after moves, duplicates and undo.
+    private func currentUnit(_ unit: TextUnit, pageIndex: Int) async -> TextUnit {
+        guard let model = await pageModel(index: pageIndex) else { return unit }
+        if let same = model.units.first(where: { $0.objectIndices == unit.objectIndices && $0.text == unit.text }) { return same }
+        let cx = (unit.bounds.minX + unit.bounds.maxX) / 2, cy = (unit.bounds.minY + unit.bounds.maxY) / 2
+        let candidates = model.units.filter {
+            $0.bounds.minX - 2 <= cx && cx <= $0.bounds.maxX + 2 && $0.bounds.minY - 2 <= cy && cy <= $0.bounds.maxY + 2
+        }
+        return candidates.first { $0.text == unit.text } ?? candidates.first ?? unit
+    }
+
     /// The displayed↔user mapping of a page (identity unless the page is rotated).
     private func pageSpace(_ index: Int) async -> PageSpace {
         let rotation = await pageModel(index: index)?.rotation ?? 0
@@ -295,7 +309,8 @@ final class PDFDocumentSession {
                 bytes = outcome.data
             }
             for target in targets {
-                guard case .unit(let unit) = target else { continue }
+                guard case .unit(let stale) = target else { continue }
+                let unit = await currentUnit(stale, pageIndex: request.pageIndex)
                 let bounds = userRect(unit.bounds, space)
                 let alignment: PDFiumDocument.UnitAlignment = switch unit.alignment {
                 case .left: .left
@@ -313,7 +328,12 @@ final class PDFDocumentSession {
                                                 rewriteAll: true, transform: Matrix(a: 1, b: 0, c: 0, d: 1, e: udx, f: udy),
                                                 existingFonts: knownFonts, duplicate: true)
                 }
-                guard let outcome, outcome.coverageSatisfied else { return .failed(String(localized: "This text block can’t be duplicated losslessly.")) }
+                guard let outcome, outcome.coverageSatisfied else {
+                    let reason = await PDFiumActor.run { PDFiumDocument.lastSpliceDecline ?? "" }
+                    Logger(subsystem: "com.example.pdfeditor", category: "Edit")
+                        .debug("text duplicate declined at \(reason, privacy: .public) indices=\(String(describing: unit.objectIndices), privacy: .public)")
+                    return .failed(String(localized: "This text block can’t be duplicated losslessly."))
+                }
                 remember(outcome.fonts, page: request.pageIndex)
                 bytes = outcome.data
             }
@@ -423,7 +443,8 @@ final class PDFDocumentSession {
             }
             guard let outcome else { return .failed(String(localized: "This shape can’t be reshaped losslessly.")) }
             return .applied(outcome.data)
-        case .unit(let unit):
+        case .unit(let stale):
+            let unit = await currentUnit(stale, pageIndex: request.pageIndex)
             let bounds = userRect(unit.bounds, space)
             let alignment: PDFiumDocument.UnitAlignment = switch unit.alignment {
             case .left: .left
@@ -440,6 +461,9 @@ final class PDFDocumentSession {
                                             color: request.restyle?.fill, rewriteAll: true, transform: transform)
             }
             guard let outcome, outcome.coverageSatisfied else {
+                let reason = await PDFiumActor.run { PDFiumDocument.lastSpliceDecline ?? "" }
+                Logger(subsystem: "com.example.pdfeditor", category: "Edit")
+                    .debug("text arrange declined at \(reason, privacy: .public) indices=\(String(describing: unit.objectIndices), privacy: .public)")
                 return .failed(String(localized: "This text block can’t be moved losslessly."))
             }
             return .applied(outcome.data)
