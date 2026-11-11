@@ -292,7 +292,6 @@ struct DocumentView: View {
                 Label("Arrange", systemImage: "arrow.up.and.down.and.arrow.left.and.right")
             }
             .help("Select, move, resize and restyle objects")
-            .keyboardShortcut("a", modifiers: [.command, .shift])
             .onChange(of: viewer.arrangeMode) { _, on in if !on { viewer.selection = nil; viewer.insertTool = nil } }
 
             Toggle(isOn: $viewer.showDetectedObjects) {

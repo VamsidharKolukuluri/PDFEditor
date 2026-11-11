@@ -313,7 +313,12 @@ struct PDFCanvasView: NSViewRepresentable {
         /// → apply flow can be exercised without UI automation. Steps are separated
         /// by "|": `click:<unit prefix>`, `move:<unit prefix>`, `type:<text>`,
         /// `key:return|shiftreturn|cmdreturn|escape|selectall`, `wait:<ms>`.
+        /// Restored windows each get a coordinator; only the first runs the script.
+        @MainActor private static var debugScriptStarted = false
+
         private func runDebugScript(_ script: String) async {
+            guard !Self.debugScriptStarted else { return }
+            Self.debugScriptStarted = true
             let log = Logger(subsystem: "com.example.pdfeditor", category: "Script")
             try? await Task.sleep(for: .milliseconds(800))
             NSApp.activate(ignoringOtherApps: true)
@@ -363,6 +368,9 @@ struct PDFCanvasView: NSViewRepresentable {
                     }
                 case "fit":
                     viewer.zoomMode = .fitWidth
+                case "models":
+                    let summary = models.keys.sorted().map { "\($0):\(models[$0]?.units.count ?? -1)u" }.joined(separator: " ")
+                    log.debug("models loaded: [\(summary, privacy: .public)] pages=\(self.pageViews.count, privacy: .public) state=\(String(describing: self.session.state), privacy: .public)")
                 case "arrange":
                     viewer.arrangeMode = argument != "off"
                 case "insert":

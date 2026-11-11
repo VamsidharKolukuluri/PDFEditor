@@ -165,3 +165,63 @@ func makeXrefStreamPDF(contents: String) -> Data {
     out.append(Data("startxref\n\(xrefOffset)\n%%EOF\n".utf8))
     return out
 }
+
+/// Operators real producers use: kerned TJ arrays, `'` and `"`, Tz/Tc/Tw with a
+/// continuation run on the same line. The replacement must read back and the
+/// following run must not move.
+@Suite(.serialized)
+struct OperatorCoverageTests {
+    private func run(_ content: String, edit object: Int, to text: String) async throws -> (RawPageData, RawPageData, PDFiumDocument.SpliceOutcome) {
+        let data = makeClassicPDF(contents: content)
+        let before = try await modelPage(data).raw
+        let outcome = try await PDFiumActor.run { () -> PDFiumDocument.SpliceOutcome? in
+            let doc = try PDFiumDocument(data: data); defer { doc.close() }
+            return try doc.splicingTextObject(originalData: data, pageIndex: 0, objectIndex: object, newText: text, alignment: .left)
+        }
+        let reason = await PDFiumDocument.lastSpliceDecline ?? "-"
+        let result = try #require(outcome, Comment(rawValue: reason))
+        #expect(result.coverageSatisfied)
+        let after = try await modelPage(result.data).raw
+        return (before, after, result)
+    }
+
+    private func text(_ raw: RawPageData, y: Double) -> String {
+        raw.chars.filter { !$0.isGenerated && abs($0.originY - y) < 1 }.sorted { $0.originX < $1.originX }.map(\.text).joined()
+    }
+
+    @Test
+    func kernedTJArrayEditsAndKeepsTheNextRun() async throws {
+        let content = "BT /F1 12 Tf 20 50 Td [(Hel) -250 (lo)] TJ (World) Tj ET"
+        let (before, after, _) = try await run(content, edit: 0, to: "Hi")
+        #expect(text(after, y: 50).hasPrefix("Hi"))
+        // "World" (object 1) starts exactly where it did.
+        let w0 = try #require(before.chars.first { $0.text == "W" }), w1 = try #require(after.chars.first { $0.text == "W" })
+        #expect(abs(w0.originX - w1.originX) < 0.02 && abs(w0.originY - w1.originY) < 0.02, "\(w0.originX) -> \(w1.originX)")
+    }
+
+    @Test
+    func quoteOperatorsKeepTheirLineAdvance() async throws {
+        let content = "BT /F1 12 Tf 14 TL 20 80 Td (First) Tj (Second) ' 1 0.5 (Third) \" (Tail) Tj ET"
+        // Edit the `'` line (object 1) and the `"` line (object 2) in turn.
+        let (_, after1, _) = try await run(content, edit: 1, to: "Next")
+        #expect(text(after1, y: 66).hasPrefix("Next"), "\(text(after1, y: 66))")
+        #expect(text(after1, y: 52).hasPrefix("Third"), "third line moved: \(text(after1, y: 52))")
+        let (before2, after2, _) = try await run(content, edit: 2, to: "Trio")
+        #expect(text(after2, y: 52).hasPrefix("Trio"), "\(text(after2, y: 52))")
+        // "Tail" continues the `"` line: its T (the second T on that line) must stay put.
+        func tailT(_ raw: RawPageData) -> Double? {
+            raw.chars.filter { !$0.isGenerated && $0.text == "T" && abs($0.originY - 52) < 1 }.map(\.originX).sorted().dropFirst().first
+        }
+        let t0 = try #require(tailT(before2)), t1 = try #require(tailT(after2))
+        #expect(abs(t0 - t1) < 0.05, "\(t0) -> \(t1)")
+    }
+
+    @Test
+    func horizontalScaleAndSpacingAreHonoured() async throws {
+        let content = "BT /F1 12 Tf 80 Tz 0.5 Tc 2 Tw 20 50 Td (Sp a ce) Tj (Rest) Tj ET"
+        let (before, after, _) = try await run(content, edit: 0, to: "Tight")
+        #expect(text(after, y: 50).hasPrefix("Tight"), "\(text(after, y: 50))")
+        let r0 = try #require(before.chars.first { $0.text == "R" }), r1 = try #require(after.chars.first { $0.text == "R" })
+        #expect(abs(r0.originX - r1.originX) < 0.05, "Rest moved: \(r0.originX) -> \(r1.originX)")
+    }
+}

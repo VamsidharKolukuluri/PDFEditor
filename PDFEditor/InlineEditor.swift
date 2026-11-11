@@ -21,6 +21,11 @@ final class EditorTextView: NSTextView {
     override func underline(_ sender: Any?) {}
     override func changeAttributes(_ sender: Any?) {}
 
+    override func selectAll(_ sender: Any?) {
+        Logger(subsystem: "com.example.pdfeditor", category: "Editor").debug("selectAll in editor (length \(self.string.count))")
+        super.selectAll(sender)
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if flags == .command, let key = event.charactersIgnoringModifiers?.lowercased(),
