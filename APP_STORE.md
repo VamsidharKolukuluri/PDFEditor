@@ -10,6 +10,32 @@
   out of Release.
 - Universal binary (Apple silicon + Intel), macOS 14+.
 
+## Signing and the embedded PDFium library (read before the first Release build)
+
+PDFium ships as `libpdfium.dylib` inside the app bundle. With Hardened Runtime,
+macOS loads an embedded library only when its Team ID matches the app's. An
+**ad-hoc** signature has no Team ID, so an ad-hoc Release build fails at launch:
+
+```
+dyld: Library not loaded: @rpath/libpdfium.dylib
+  Reason: … mapping process and mapped file (non-platform) have different Team IDs
+```
+
+This is a signing-configuration artifact, not a defect in the app: set
+`DEVELOPMENT_TEAM` and Xcode signs the app and the library with the same team,
+and it loads. Do **not** add `com.apple.security.cs.disable-library-validation`
+to work around it — that weakens the app and invites review questions.
+
+`Scripts/verify-release.sh [TEAMID]` builds Release, prints the architectures
+and signature, verifies it and launches the app. Without a team it re-signs a
+throw-away copy without Hardened Runtime so the optimised build can still be
+smoke-tested locally (verified working 2026-11-11); never distribute that copy.
+
+Also check before submitting: the Release binary must be universal
+(`lipo -archs` should print `x86_64 arm64`). On a machine with only Apple
+silicon, Xcode may build arm64 only unless `ARCHS` is set to the standard
+architectures for Release.
+
 ## Needs the account owner
 - Signing team (DEVELOPMENT_TEAM) and bundle identifier of your choice.
 - Archive → Distribute → App Store Connect; notarization is implicit for the

@@ -15,29 +15,32 @@ struct ThumbnailSidebar: View {
 
     var body: some View {
         ScrollViewReader { proxy in
-            List(0..<session.pageCount, id: \.self, selection: Binding(
+            List(selection: Binding(
                 get: { viewer.currentPage },
                 set: { if let v = $0 { viewer.jumpTarget = v } }
-            )) { index in
-                ThumbnailRow(
-                    session: session,
-                    index: index,
-                    isCurrent: index == viewer.currentPage
-                )
-                .id(index)
-                .listRowSeparator(.hidden)
-                .onTapGesture { viewer.jumpTarget = index }
-                .accessibilityLabel(Text("Page \(index + 1)"))
-                .contextMenu {
-                    Button("Rotate Left") { run(.rotateLeft, on: index) }
-                    Button("Rotate Right") { run(.rotateRight, on: index) }
-                    Divider()
-                    Button("Insert Blank Page After") { run(.insertBlankAfter, on: index) }
-                    Button("Move Up") { run(.moveUp, on: index) }.disabled(index == 0)
-                    Button("Move Down") { run(.moveDown, on: index) }.disabled(index == session.pageCount - 1)
-                    Divider()
-                    Button("Delete Page", role: .destructive) { run(.delete, on: index) }
-                        .disabled(session.pageCount <= 1)
+            )) {
+                ForEach(0..<session.pageCount, id: \.self) { index in
+                    ThumbnailRow(session: session, index: index, isCurrent: index == viewer.currentPage)
+                        .id(index)
+                        .listRowSeparator(.hidden)
+                        .onTapGesture { viewer.jumpTarget = index }
+                        .accessibilityLabel(Text("Page \(index + 1)"))
+                        .contextMenu {
+                            Button("Rotate Left") { run(.rotateLeft, on: index) }
+                            Button("Rotate Right") { run(.rotateRight, on: index) }
+                            Divider()
+                            Button("Insert Blank Page After") { run(.insertBlankAfter, on: index) }
+                            Button("Move Up") { run(.moveUp, on: index) }.disabled(index == 0)
+                            Button("Move Down") { run(.moveDown, on: index) }.disabled(index == session.pageCount - 1)
+                            Divider()
+                            Button("Delete Page", role: .destructive) { run(.delete, on: index) }
+                                .disabled(session.pageCount <= 1)
+                        }
+                }
+                .onMove { source, destination in
+                    var order = Array(0..<session.pageCount)
+                    order.move(fromOffsets: source, toOffset: destination)
+                    viewer.pendingPageOrder = order
                 }
             }
             .listStyle(.sidebar)

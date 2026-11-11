@@ -52,6 +52,9 @@ final class ViewerState {
     /// A page-level command from the menu or sidebar, applied to `currentPage`.
     var pendingPageCommand: PageCommand?
 
+    /// A new page order from dragging thumbnails; the document applies and clears it.
+    var pendingPageOrder: [Int]?
+
     enum ArrangeCommand: Equatable { case duplicate, delete }
     /// A menu command for the Arrange selection; the canvas performs and clears it.
     var pendingArrangeCommand: ArrangeCommand?

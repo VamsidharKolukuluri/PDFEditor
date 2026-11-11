@@ -55,6 +55,9 @@ struct DocumentView: View {
         .onChange(of: viewer.pendingPageCommand) { _, command in
             if let command { performPageCommand(command) }
         }
+        .onChange(of: viewer.pendingPageOrder) { _, order in
+            if let order { performPageReorder(order) }
+        }
         .task(id: document.data) {
             await session.open(data: document.data, password: document.password)
         }
@@ -196,6 +199,25 @@ struct DocumentView: View {
                 case .moveDown: viewer.jumpTarget = min(count - 1, page + 1)
                 default: break
                 }
+            case .failed(let message):
+                show(EditNotice(message: message, offersUndo: false))
+            }
+        }
+    }
+
+    /// Dragging thumbnails: apply the new order as one undoable step.
+    private func performPageReorder(_ order: [Int]) {
+        viewer.pendingPageOrder = nil
+        guard order != Array(0..<session.pageCount) else { return }
+        let current = document.data
+        let follow = order.firstIndex(of: viewer.currentPage)
+        Task {
+            switch await session.applyPageOperation(data: current, operation: .reorder(order)) {
+            case .applied(let newData):
+                guard newData != current else { return }
+                undoManager?.levelsOfUndo = UndoBudget.levels(forDocumentBytes: newData.count)
+                document.setData(newData, undoManager: undoManager, actionName: String(localized: "Move Page"))
+                if let follow { viewer.jumpTarget = follow }
             case .failed(let message):
                 show(EditNotice(message: message, offersUndo: false))
             }
