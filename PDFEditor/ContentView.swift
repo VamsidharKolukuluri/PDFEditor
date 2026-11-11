@@ -314,7 +314,7 @@ struct DocumentView: View {
             let result = await session.applyEdit(data: current, request: request)
             #if DEBUG
             Logger(subsystem: "com.example.pdfeditor", category: "Edit")
-                .debug("apply '\(request.newText, privacy: .public)' family=\(request.style.family ?? "-", privacy: .public) -> \(String(describing: result).prefix(40), privacy: .public)")
+                .debug("apply \(request.newText.count, privacy: .public) characters, family=\(request.style.family ?? "-", privacy: .public) -> \(String(describing: result).prefix(40), privacy: .public)")
             #endif
             switch result {
             case .applied(let newData, let notice):
@@ -357,7 +357,7 @@ struct DocumentView: View {
     }
 
     private func show(_ notice: EditNotice) {
-        Logger(subsystem: "com.example.pdfeditor", category: "Edit").debug("notice: \(notice.message, privacy: .public)")
+        Logger(subsystem: "com.example.pdfeditor", category: "Edit").debug("notice shown: \(notice.message)")
         if reduceMotion { editNotice = notice } else { withAnimation { editNotice = notice } }
     }
 

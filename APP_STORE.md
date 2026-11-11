@@ -36,6 +36,15 @@ Also check before submitting: the Release binary must be universal
 silicon, Xcode may build arm64 only unless `ARCHS` is set to the standard
 architectures for Release.
 
+## Logging and privacy
+
+The app writes nothing to the system log in a Release build except a one-line
+summary per edit (kind, byte delta). Document text, file names and gesture
+traces are Debug-only, and the typed text is never logged — only its length.
+`PrivacyInfo.xcprivacy` declares no tracking and no collected data; the only
+network use is the optional Google Fonts download the user starts from the font
+badge.
+
 ## Needs the account owner
 - Signing team (DEVELOPMENT_TEAM) and bundle identifier of your choice.
 - Archive → Distribute → App Store Connect; notarization is implicit for the

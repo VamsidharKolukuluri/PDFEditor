@@ -1028,7 +1028,15 @@ struct PDFCanvasView: NSViewRepresentable {
             (target != nil ? NSCursor.pointingHand : NSCursor.arrow).set()
         }
 
-        private static let arrangeLog = Logger(subsystem: "com.example.pdfeditor", category: "Arrange")
+        /// Gesture tracing. Debug builds only: a shipping app should not write a
+        /// log line per mouse event, and nothing here belongs in a user's log.
+        private static let arrangeLog: Logger = {
+            #if DEBUG
+            return Logger(subsystem: "com.example.pdfeditor", category: "Arrange")
+            #else
+            return Logger(.disabled)
+            #endif
+        }()
 
         func arrangeMouseDown(atDocumentPoint p: CGPoint, modifiers: NSEvent.ModifierFlags) {
             if insertTool != nil {
