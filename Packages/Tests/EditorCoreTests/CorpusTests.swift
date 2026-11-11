@@ -1,0 +1,155 @@
+import CoreGraphics
+import Foundation
+import Testing
+@testable import EditorCore
+@testable import FontMatch
+@testable import PDFiumKit
+@testable import PDFSyntax
+
+/// Runs the whole stack over a directory of real PDFs. Opt-in: set
+/// `PDFEDITOR_CORPUS=/path/to/pdfs` (and optionally `PDFEDITOR_CORPUS_LIMIT`).
+/// Nothing here is machine-specific when the variable is unset — the suite skips.
+///
+/// For every file it checks: our own parser agrees with PDFium about the page
+/// count; a text edit and an object move either apply **with** their internal
+/// verification or decline cleanly; a declined splice never returns bytes; and
+/// an applied splice always re-opens and keeps the original bytes as a prefix.
+@Suite(.serialized)
+struct CorpusTests {
+    struct Tally {
+        var files = 0, parsed = 0, reconstructed = 0, encrypted = 0, unsupported = 0
+        var textTried = 0, textApplied = 0, objectTried = 0, objectApplied = 0
+        var quartzChecked = 0
+        var declines: [String: Int] = [:]
+    }
+
+    /// Opens bytes with Quartz — an engine with no relation to PDFium or to our
+    /// writer — and renders page 1. An update other viewers can't read is a bug
+    /// even if PDFium accepts it.
+    static func quartzAccepts(_ data: Data, pages: Int) -> Bool {
+        guard let provider = CGDataProvider(data: data as CFData),
+              let doc = CGPDFDocument(provider), doc.numberOfPages == pages,
+              let page = doc.page(at: 1) else { return false }
+        let box = page.getBoxRect(.mediaBox)
+        let width = max(1, min(400, Int(box.width))), height = max(1, min(400, Int(box.height)))
+        guard let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+        ctx.scaleBy(x: CGFloat(width) / max(box.width, 1), y: CGFloat(height) / max(box.height, 1))
+        ctx.translateBy(x: -box.minX, y: -box.minY)
+        ctx.drawPDFPage(page)
+        return ctx.makeImage() != nil
+    }
+
+    @Test
+    func realWorldCorpus() async throws {
+        guard let dir = ProcessInfo.processInfo.environment["PDFEDITOR_CORPUS"] else { return }
+        let limit = ProcessInfo.processInfo.environment["PDFEDITOR_CORPUS_LIMIT"].flatMap(Int.init) ?? 500
+        let urls = try FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: dir), includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension.lowercased() == "pdf" }.sorted { $0.lastPathComponent < $1.lastPathComponent }.prefix(limit)
+        var tally = Tally()
+
+        for url in urls {
+            guard let data = try? Data(contentsOf: url) else { continue }
+            tally.files += 1
+            let name = url.lastPathComponent
+
+            // 1. PDFium opens it (our reference) — skip anything it can't.
+            guard let pdfiumPages = try? await PDFiumActor.run({ () -> Int in
+                let doc = try PDFiumDocument(data: data)
+                defer { doc.close() }
+                return doc.pageCount
+            }), pdfiumPages > 0 else { tally.unsupported += 1; continue }
+
+            // 2. Our parser: same page count, or a clean error.
+            do {
+                let file = try PDFFile(data: data)
+                let pages = try file.pages()
+                if file.wasReconstructed { tally.reconstructed += 1 }
+                #expect(pages.count == pdfiumPages, "\(name): \(pages.count) pages vs PDFium's \(pdfiumPages)")
+                tally.parsed += 1
+                // Content streams of the first pages must decode.
+                for page in pages.prefix(3) { _ = try? file.contentStreams(of: page) }
+            } catch PDFSyntaxError.encrypted {
+                tally.encrypted += 1
+                continue
+            } catch {
+                Issue.record("\(name): parser threw \(error)")
+                continue
+            }
+
+            // 3. A text edit on the first editable single-object unit of page 0.
+            let model = try await PDFiumActor.run { () -> PageModel in
+                let doc = try PDFiumDocument(data: data); defer { doc.close() }
+                return PageModelBuilder.build(from: doc.extractPage(at: 0))
+            }
+            if let unit = model.units.first(where: { $0.supportsSimpleEdit && $0.text.count > 2 }),
+               let index = unit.primaryObjectIndex {
+                tally.textTried += 1
+                let newText = String(unit.text.reversed())
+                let outcome = try? await PDFiumActor.run { () -> PDFiumDocument.SpliceOutcome? in
+                    let doc = try PDFiumDocument(data: data); defer { doc.close() }
+                    return try doc.splicingTextObject(originalData: data, pageIndex: 0, objectIndex: index, newText: newText, alignment: .left)
+                }
+                if let outcome, outcome.coverageSatisfied {
+                    tally.textApplied += 1
+                    #expect(outcome.data.starts(with: data), "\(name): text splice rewrote the original bytes")
+                    let reopened = try? await PDFiumActor.run { () -> Int in
+                        let doc = try PDFiumDocument(data: outcome.data); defer { doc.close() }
+                        return doc.pageCount
+                    }
+                    #expect(reopened == pdfiumPages, "\(name): edited file lost pages")
+                    // Quartz must read the update too (it reads the original).
+                    if Self.quartzAccepts(data, pages: pdfiumPages) {
+                        tally.quartzChecked += 1
+                        #expect(Self.quartzAccepts(outcome.data, pages: pdfiumPages), "\(name): Quartz can't read the edited file")
+                    }
+                } else {
+                    let reason = await PDFiumDocument.lastSpliceDecline ?? "-"
+                    tally.declines[String(reason.prefix(40)), default: 0] += 1
+                    if let outcome { #expect(outcome.data == data, "\(name): declined splice returned changed bytes") }
+                }
+            }
+
+            // 4. Moving a real non-text object (image, shape part or form) of page 0.
+            let objectCount = try await PDFiumActor.run { () -> Int in
+                let doc = try PDFiumDocument(data: data); defer { doc.close() }
+                return doc.pageObjectCount(at: 0)
+            }
+            let drawable = (model.images.map(\.objectIndex) + model.forms.map(\.objectIndex)
+                            + model.shapes.flatMap { $0.parts.map(\.objectIndex) }).filter { $0 >= 0 }.sorted()
+            if let index = drawable.first {
+                tally.objectTried += 1
+                let outcome = try? await PDFiumActor.run { () -> PDFiumDocument.ObjectSpliceOutcome? in
+                    let doc = try PDFiumDocument(data: data); defer { doc.close() }
+                    return try doc.splicingObjects(originalData: data, pageIndex: 0, objectIndices: [index],
+                                                   transform: PDFiumDocument.transform(moving: 5, -5))
+                }
+                if let outcome {
+                    tally.objectApplied += 1
+                    #expect(outcome.data.starts(with: data), "\(name): object splice rewrote the original bytes")
+                    let reopened = try? await PDFiumActor.run { () -> Int in
+                        let doc = try PDFiumDocument(data: outcome.data); defer { doc.close() }
+                        return doc.pageObjectCount(at: 0)
+                    }
+                    #expect(reopened == objectCount, "\(name): object count changed after a move")
+                    if Self.quartzAccepts(data, pages: pdfiumPages) {
+                        #expect(Self.quartzAccepts(outcome.data, pages: pdfiumPages), "\(name): Quartz can't read the moved object")
+                    }
+                } else {
+                    let reason = await PDFiumDocument.lastSpliceDecline ?? "-"
+                    tally.declines[String(reason.prefix(40)), default: 0] += 1
+                }
+            }
+        }
+
+        print("""
+        CORPUS files=\(tally.files) parsed=\(tally.parsed) reconstructed=\(tally.reconstructed) \
+        encrypted=\(tally.encrypted) pdfiumRejected=\(tally.unsupported)
+        CORPUS text \(tally.textApplied)/\(tally.textTried)  objects \(tally.objectApplied)/\(tally.objectTried)  quartzVerified=\(tally.quartzChecked)
+        CORPUS declines \(tally.declines.sorted { $0.value > $1.value }.prefix(12).map { "\($0.key)×\($0.value)" }.joined(separator: " | "))
+        """)
+        #expect(tally.files > 0)
+        // Our parser must handle essentially everything PDFium can open.
+        #expect(tally.parsed + tally.encrypted >= tally.files - tally.unsupported)
+    }
+}

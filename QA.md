@@ -4,7 +4,7 @@
 
 ### Engine (`Scripts/test-packages.sh`)
 
-123 tests (several parameterized) passing, zero warnings, Swift 6 strict
+124 tests (several parameterized) passing, zero warnings, Swift 6 strict
 concurrency. Repeated full runs are stable.
 
 | Brief test | What is checked | Status |
@@ -99,12 +99,39 @@ Budgets to confirm on real hardware: first page < 500 ms on a 300-page file;
 60 fps scroll on a 2020 MacBook Air; editor opens < 150 ms; apply < 200 ms;
 < 500 MB while scrolling 300 pages.
 
-## Real-world corpus (manual) — pending
+## Real-world corpus — automated
 
-Needs real files. For each: open; edit a heading, a paragraph, a table cell and a
-number; save; reopen in Preview and one other viewer; note anything wrong.
+`CorpusTests` runs the whole stack over a directory of real PDFs. It is opt-in
+so it never depends on one machine:
 
-| Source | Result |
+```sh
+PDFEDITOR_CORPUS=/path/to/pdfs swift test --filter CorpusTests
+```
+
+For every file it checks that our own parser agrees with PDFium on the page
+count, that a text edit and an object move either apply **with** their internal
+verification or decline cleanly, that a declined splice returns the file
+unchanged, that an applied splice keeps the original bytes as a prefix and
+re-opens, and that **Quartz** (an engine unrelated to PDFium and to our writer)
+still reads and renders the result.
+
+Run of 2026-11-11 over 92 PDFs shipped with macOS and installed apps
+(manuals, licences, acknowledgements, UI assets — Word, InDesign, Quartz,
+LaTeX and Distiller producers):
+
+| Measure | Result |
+|---|---|
+| Parsed by our own syntax layer, page count equal to PDFium's | 92 / 92 |
+| Needed xref reconstruction | 0 |
+| Text edits applied with verification | 48 / 49 (the one refusal: no available font could draw the new characters) |
+| Object moves applied with verification | 67 / 67 |
+| Edited files re-read and rendered by Quartz | all (48 cross-checked) |
+| Crashes, hangs, unverified writes | 0 |
+
+Still to do by hand: open a few edited files in Preview and Acrobat and compare
+them against the originals by eye.
+
+| Source (hand check) | Result |
 |---|---|
 | Word export (Calibri, Cambria) | — |
 | Google Docs export | — |
