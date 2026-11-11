@@ -29,6 +29,12 @@ public enum EmbeddedFontBuilder {
         return result
     }
 
+    /// Printable ASCII, included in every subset so a later edit that adds a
+    /// letter or digit reuses the font already in the file instead of embedding
+    /// another copy. A Latin subset costs a few kilobytes; a second copy of the
+    /// font costs more, and every further edit would add another.
+    private static let commonText = String(String.UnicodeScalarView((0x20...0x7E).compactMap(UnicodeScalar.init)))
+
     /// Builds the package. `text` is everything the font must draw.
     public static func package(for face: EmbeddableFont, text: String) -> EmbeddedFontPackage? {
         return CoreTextLock.withLock {
@@ -37,7 +43,14 @@ public enum EmbeddedFontBuilder {
 
             var unicode: [UInt16: [UInt32]] = [:]
             for (gid, scalar) in zip(gids, text.unicodeScalars) where unicode[gid] == nil { unicode[gid] = [scalar.value] }
-            let unique = Array(Set(gids))
+            // Pad with whatever of printable ASCII the face has.
+            var padded = gids
+            for scalar in commonText.unicodeScalars {
+                guard unicode.values.allSatisfy({ !$0.contains(scalar.value) }) else { continue }
+                guard let extra = glyphs(for: String(Character(scalar)), font: font), let gid = extra.first else { continue }
+                if unicode[gid] == nil { unicode[gid] = [scalar.value]; padded.append(gid) }
+            }
+            let unique = Array(Set(padded))
             var advances = [CGSize](repeating: .zero, count: unique.count)
             _ = CTFontGetAdvancesForGlyphs(font, .horizontal, unique.map { CGGlyph($0) }, &advances, unique.count)
             var widths: [UInt16: Int] = [:]
@@ -46,9 +59,9 @@ public enum EmbeddedFontBuilder {
             let program: Data
             if face.isCFF {
                 // Sparse subset (glyph ids kept); the whole program if the CFF is unusual.
-                program = CFFSubsetter.subset(face.data, glyphs: Set(gids)) ?? face.data
+                program = CFFSubsetter.subset(face.data, glyphs: Set(padded)) ?? face.data
             } else {
-                guard let subset = TrueTypeSubsetter.subset(face.data, glyphs: Set(gids)) else { return nil }
+                guard let subset = TrueTypeSubsetter.subset(face.data, glyphs: Set(padded)) else { return nil }
                 program = subset
             }
 

@@ -4,7 +4,7 @@
 
 ### Engine (`Scripts/test-packages.sh`)
 
-130 tests (several parameterized) passing, zero warnings, Swift 6 strict
+133 tests (several parameterized) passing, zero warnings, Swift 6 strict
 concurrency. Repeated full runs are stable.
 
 | Brief test | What is checked | Status |
@@ -42,6 +42,7 @@ concurrency. Repeated full runs are stable.
 | Operators | Kerned TJ arrays, `'` and `"` operators, Tz 80 + Tc + Tw with a continuation run: the edit reads back and the following run does not move | ✅ |
 | Duplicate | Image + table copies land offset with originals untouched; a text block copies through the unit splicer | ✅ |
 | Page operations | Delete, reorder, rotate and insert on a nested tree with inherited MediaBox/Rotate/Resources: content follows its page, inherited attributes survive flattening, rotation normalises, removing every page is refused | ✅ |
+| Endurance | 50 mixed operations on one document: all apply, the file stays valid, the original bytes are never rewritten, growth under 6× with ≤3 embedded fonts; 50 edits from the same source never mutate it | ✅ |
 | PDFSyntax | Lexer/parser, Flate round trip, PNG predictor, ASCII filters, pages + content via xref table and xref stream (object streams), broken-xref reconstruction, incremental update on both xref styles | ✅ |
 | Consecutive cells | Editing R3C1, R3C2, R3C3 one after another all apply (PDFium's generated trailing space is not a coverage failure) | ✅ |
 | Fidelity | Header band colour and coloured text survive an edit | ✅ |

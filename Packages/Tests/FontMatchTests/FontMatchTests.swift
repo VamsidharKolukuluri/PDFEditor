@@ -269,8 +269,12 @@ struct EmbeddingPermissionTests {
         let face = try #require(FallbackFontProvider.embeddable(forFontName: "Helvetica"))
         let package = try #require(EmbeddedFontBuilder.package(for: face, text: "Zürich 2026"))
         #expect(!package.isCFF)
-        #expect(package.program.count < 60_000, "subset is \(package.program.count) bytes (full: \(face.data.count))")
-        #expect(package.program.count < face.data.count / 4)
+        // A subset carries the text plus printable ASCII, so later edits reuse it.
+        #expect(package.program.count < face.data.count / 4, "subset is \(package.program.count) bytes (full: \(face.data.count))")
+        for scalar in "AZaz09 .,-".unicodeScalars {
+            let gid = try #require(EmbeddedFontBuilder.glyphs(for: String(Character(scalar)), face: face)?.first)
+            #expect(package.widths[gid] != nil, "subset lacks '\(Character(scalar))'")
+        }
         let gids = try #require(EmbeddedFontBuilder.glyphs(for: "Zürich 2026", face: face))
         #expect(Set(gids).isSubset(of: Set(package.widths.keys)))
         #expect(package.widths.values.allSatisfy { $0 > 0 })
@@ -329,7 +333,8 @@ func numGlyphs(_ data: Data) -> Int {
             guard let face = FallbackFontProvider.embeddable(family: family, matching: "Helvetica"), face.isCFF else { continue }
             let package = try #require(EmbeddedFontBuilder.package(for: face, text: "Subset 123"))
             #expect(package.isCFF)
-            #expect(package.program.count < face.data.count / 2, "\(family): \(package.program.count) of \(face.data.count)")
+            // CFF subsetting replaces unused charstrings; the rest of the structure stays.
+            #expect(package.program.count < face.data.count * 3 / 4, "\(family): \(package.program.count) of \(face.data.count)")
             #expect(package.program.first == 1) // still a CFF header
             // Re-subsetting the subset with the same glyphs is a fixed point in size.
             let again = try #require(CFFSubsetter.subset(package.program, glyphs: Set(package.widths.keys)))

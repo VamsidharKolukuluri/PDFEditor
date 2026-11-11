@@ -380,6 +380,17 @@ content objects are never touched. In the app: a Page menu (⌘[ / ⌘] rotate,
 sidebar's context menu. Verified on the 51 multi-page files of the corpus with
 both PDFium and Quartz.
 
+**Endurance and file growth (2026-11-11):** fifty mixed operations chained onto
+one document — cell edits, object moves, shape restyles, paragraph reflows and
+page insert/delete — each one verified, the file valid throughout and the
+original bytes never rewritten. The run showed subsets proliferating: every
+paragraph edit that needed one more character embedded another font. Subsets
+now carry printable ASCII as well as the text, so the registry reuses them; the
+same fifty operations went from 284 KB with eight fonts to 157 KB with two
+(4.8× growth on a 32 KB file, asserted). A padded Helvetica subset is ~64 KB
+against 421 KB for the whole face, so one edit costs a little more and every
+edit after it costs nothing.
+
 Milestones: M7 content-stream splicer (text first, drop FidelityGuard
 re-pinning); M8 object selection, move and resize for images and vector paths
 (matrix edits), with handles; M9 path editing (segments/points, stroke/fill);
