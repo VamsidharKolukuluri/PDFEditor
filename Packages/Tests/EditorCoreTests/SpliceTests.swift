@@ -313,3 +313,43 @@ func protectedFixture(password: String) -> Data {
         return data as Data
     }
 }
+
+/// Repeated edits reuse a subset the editor already wrote when it covers the
+/// glyphs, instead of embedding another copy.
+@Suite(.serialized)
+struct FontReuseTests {
+    @Test
+    func secondEditReusesTheFirstEditsFont() async throws {
+        let data = FixturePDF.invoice()
+        let (_, model) = try await modelPage(data)
+        let cell1 = try #require(model.units.first { $0.text == "R2C1" })
+        let cell2 = try #require(model.units.first { $0.text == "R3C1" })
+        let fontName = cell1.lines[0].runs[0].fontName
+        let face = try #require(FallbackFontProvider.embeddable(forFontName: fontName))
+        // First edit needs ü and ö; second needs only ü (a subset) — same face.
+        let p1 = try #require(EmbeddedFontBuilder.package(for: face, text: "Zürich Köln"))
+        let p2 = try #require(EmbeddedFontBuilder.package(for: face, text: "Zürich"))
+        let index1 = try #require(cell1.primaryObjectIndex)
+        let first = try #require(try await PDFiumActor.run { () -> PDFiumDocument.SpliceOutcome? in
+            let doc = try PDFiumDocument(data: data); defer { doc.close() }
+            return try doc.splicingTextObject(originalData: data, pageIndex: 0, objectIndex: index1,
+                                              newText: "Zürich Köln", alignment: .left, embedding: p1)
+        })
+        #expect(first.usedEmbedding && first.fonts.count == 1)
+        let (_, model2) = try await modelPage(first.data)
+        let cell2b = try #require(model2.units.first { $0.text == "R3C1" })
+        let index2 = try #require(cell2b.primaryObjectIndex)
+        let firstFonts = first.fonts
+        let second = try #require(try await PDFiumActor.run { () -> PDFiumDocument.SpliceOutcome? in
+            let doc = try PDFiumDocument(data: first.data); defer { doc.close() }
+            return try doc.splicingTextObject(originalData: first.data, pageIndex: 0, objectIndex: index2,
+                                              newText: "Zürich", alignment: .left, embedding: p2, existingFonts: firstFonts)
+        })
+        #expect(second.usedEmbedding)
+        #expect(second.fonts.first?.resourceName == first.fonts.first?.resourceName)
+        #expect(second.data.count - first.data.count < 1500, "second update is \(second.data.count - first.data.count) bytes — font re-embedded?")
+        let texts = try await modelPage(second.data).model.units.map(\.text)
+        #expect(texts.contains("Zürich Köln") && texts.contains("Zürich"), "\(texts)")
+        _ = cell2
+    }
+}

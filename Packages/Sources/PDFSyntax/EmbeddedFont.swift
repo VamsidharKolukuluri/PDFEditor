@@ -42,6 +42,18 @@ public struct EmbeddedFontPackage: Sendable, Equatable {
     }
 }
 
+/// A font the splicer already wrote into a page: its resource name and the
+/// glyphs its subset contains. Later edits that need only those glyphs reuse
+/// it instead of embedding another copy.
+public struct EmbeddedFontRecord: Sendable, Equatable {
+    public var postScriptName: String
+    public var resourceName: String
+    public var glyphs: Set<UInt16>
+    public init(postScriptName: String, resourceName: String, glyphs: Set<UInt16>) {
+        self.postScriptName = postScriptName; self.resourceName = resourceName; self.glyphs = glyphs
+    }
+}
+
 /// Writes font objects into an incremental update.
 public enum PDFFontWriter {
     /// Adds a Type0 font (with CIDFont, descriptor, font file and ToUnicode) and

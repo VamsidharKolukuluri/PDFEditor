@@ -16,6 +16,8 @@ extension PDFiumDocument {
         public let lineDelta: Int
         public let writtenBounds: PageRect?
         public let isNoOp: Bool
+        /// Fonts available on the page afterwards (new or reused), for the caller's registry.
+        public var fonts: [EmbeddedFontRecord] = []
     }
 
     private enum FontChoice {
@@ -31,7 +33,7 @@ extension PDFiumDocument {
                              newText: String, alignment: UnitAlignment, wrapsLines: Bool,
                              embeddings: [String: EmbeddedFontPackage] = [:], preferEmbedding: Bool = false,
                              sizeScale: Double = 1, color: RawColor? = nil, rewriteAll: Bool = false,
-                             transform: Matrix? = nil) throws -> UnitSpliceOutcome? {
+                             transform: Matrix? = nil, existingFonts: [EmbeddedFontRecord] = []) throws -> UnitSpliceOutcome? {
         // A page-space transform (move/resize of the whole unit) rewrites every
         // line; only uniform, unrotated scaling is drawn here.
         if let t = transform, abs(t.b) > 1e-9 || abs(t.c) > 1e-9 || abs(t.a - t.d) > 1e-6 || t.a <= 0 { return nil }
@@ -170,9 +172,17 @@ extension PDFiumDocument {
         // 2. Fonts: new resources for packages, the page's own names otherwise.
         var update = try IncrementalUpdate(file: file)
         var packageRefs: [String: ObjectRef] = [:]
+        var reusedNames: [String: String] = [:]   // postScriptName → existing resource
+        var fontRecords: [EmbeddedFontRecord] = []
         for (styleIndex, choice) in choices where plan.pieces.contains(where: { $0.style == styleIndex }) {
-            if case .package(let pkg, _) = choice, packageRefs[pkg.postScriptName] == nil {
-                packageRefs[pkg.postScriptName] = PDFFontWriter.addFont(pkg, to: &update, tag: PDFFontWriter.subsetTag(for: pkg.program))
+            if case .package(let pkg, _) = choice, packageRefs[pkg.postScriptName] == nil, reusedNames[pkg.postScriptName] == nil {
+                let needed = Set(pkg.widths.keys)
+                if let existing = existingFonts.first(where: { $0.postScriptName == pkg.postScriptName && needed.isSubset(of: $0.glyphs) && fonts[$0.resourceName] != nil }) {
+                    reusedNames[pkg.postScriptName] = existing.resourceName
+                    fontRecords.append(existing)
+                } else {
+                    packageRefs[pkg.postScriptName] = PDFFontWriter.addFont(pkg, to: &update, tag: PDFFontWriter.subsetTag(for: pkg.program))
+                }
             }
         }
         // Translucent override colour: an ExtGState carries the alpha.
@@ -180,7 +190,13 @@ extension PDFiumDocument {
         if let color, color.a < 0.999 { alphaRefs.append(update.add(Self.alphaState(color.a))) }
         let sortedPackages = Array(packageRefs.keys).sorted()
         let names = addResources(fonts: sortedPackages.map { packageRefs[$0]! }, xobjects: [], extGStates: alphaRefs, page: pdfPage, file: file, update: &update)
-        let resourceForPackage = Dictionary(uniqueKeysWithValues: zip(sortedPackages, names.fonts))
+        var resourceForPackage = Dictionary(uniqueKeysWithValues: zip(sortedPackages, names.fonts))
+        for (ps, name) in reusedNames { resourceForPackage[ps] = name }
+        for ps in sortedPackages {
+            if let name = resourceForPackage[ps], case .package(let pkg, _)? = choices.values.first(where: { if case .package(let p, _) = $0 { return p.postScriptName == ps } else { return false } }) {
+                fontRecords.append(EmbeddedFontRecord(postScriptName: ps, resourceName: name, glyphs: Set(pkg.widths.keys)))
+            }
+        }
         let alphaName = names.extGStates.first
 
         // 3. The new text block, after the first removed object's ET.
@@ -274,7 +290,7 @@ extension PDFiumDocument {
             return Self.transformed(r, by: t)
         }
         return UnitSpliceOutcome(data: updated, coverageSatisfied: true, uncoveredFontNames: [],
-                                 lineDelta: plan.lineDelta, writtenBounds: written, isNoOp: false)
+                                 lineDelta: plan.lineDelta, writtenBounds: written, isNoOp: false, fonts: fontRecords)
     }
 
     // MARK: - Helpers

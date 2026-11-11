@@ -4,7 +4,7 @@
 
 ### Engine (`Scripts/test-packages.sh`)
 
-114 tests (several parameterized) passing, zero warnings, Swift 6 strict
+115 tests (several parameterized) passing, zero warnings, Swift 6 strict
 concurrency. Repeated full runs are stable.
 
 | Brief test | What is checked | Status |
@@ -36,6 +36,7 @@ concurrency. Repeated full runs are stable.
 | Fuzz | Truncated/corrupted files, garbage content and filter input, CFF garbage: no crash; an update on a reconstructed file re-reads | ✅ |
 | CFF subset | SF Mono / SF Pro Text programs shrink below half, header intact, re-subsetting is a fixed point; rendered by PDFium in the embedding tests | ✅ |
 | Diverse fixture | 3 pages: CJK Identity-H text splices; every non-text object on every page moves/deletes or declines only for a modelled reason; rotated page read-only; clipping path moves while later content stays clipped (render-sampled) | ✅ |
+| Font reuse | A second edit needing a subset of the first edit's glyphs reuses its font resource; the update stays under 1.5 KB | ✅ |
 | PDFSyntax | Lexer/parser, Flate round trip, PNG predictor, ASCII filters, pages + content via xref table and xref stream (object streams), broken-xref reconstruction, incremental update on both xref styles | ✅ |
 | Consecutive cells | Editing R3C1, R3C2, R3C3 one after another all apply (PDFium's generated trailing space is not a coverage failure) | ✅ |
 | Fidelity | Header band colour and coloured text survive an edit | ✅ |

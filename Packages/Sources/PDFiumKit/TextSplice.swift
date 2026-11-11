@@ -19,6 +19,8 @@ extension PDFiumDocument {
         public let coverageSatisfied: Bool
         /// Whether a new (subset) font was written into the file for this edit.
         public let usedEmbedding: Bool
+        /// Fonts available on the page afterwards (new or reused), for the caller's registry.
+        public var fonts: [EmbeddedFontRecord] = []
     }
 
     /// Replaces the text of the text object at `objectIndex` on `pageIndex`.
@@ -30,7 +32,8 @@ extension PDFiumDocument {
     /// Type0 font resource and the operator is wrapped in `Tf … Tf`.
     public func splicingTextObject(originalData: Data, pageIndex: Int, objectIndex: Int,
                                    newText: String, alignment: TextAlignmentHint,
-                                   embedding: EmbeddedFontPackage? = nil, preferEmbedding: Bool = false) throws -> SpliceOutcome? {
+                                   embedding: EmbeddedFontPackage? = nil, preferEmbedding: Bool = false,
+                                   existingFonts: [EmbeddedFontRecord] = []) throws -> SpliceOutcome? {
         let file = try PDFFile(data: originalData, password: openPassword)
         let pages = try file.pages()
         guard pageIndex < pages.count else { return nil }
@@ -127,10 +130,21 @@ extension PDFiumDocument {
         var update = try IncrementalUpdate(file: file)
         var replacement = ""
         var restoreFont = ""
+        var fontRecords: [EmbeddedFontRecord] = []
         if useEmbedding, let embedding {
-            // New font resource on the page; switch to it for this operator only.
-            let fontRef = PDFFontWriter.addFont(embedding, to: &update, tag: PDFFontWriter.subsetTag(for: embedding.program))
-            guard let resourceName = addFontResource(fontRef, page: pdfPage, file: file, update: &update) else { return nil }
+            // Reuse a font this editor already wrote if its subset has every glyph;
+            // otherwise a new font resource. Switch to it for this operator only.
+            let needed = Set(embedding.widths.keys)
+            let resourceName: String
+            if let existing = existingFonts.first(where: { $0.postScriptName == embedding.postScriptName && needed.isSubset(of: $0.glyphs) && fonts[$0.resourceName] != nil }) {
+                resourceName = existing.resourceName
+                fontRecords.append(existing)
+            } else {
+                let fontRef = PDFFontWriter.addFont(embedding, to: &update, tag: PDFFontWriter.subsetTag(for: embedding.program))
+                guard let name = addFontResource(fontRef, page: pdfPage, file: file, update: &update) else { return nil }
+                resourceName = name
+                fontRecords.append(EmbeddedFontRecord(postScriptName: embedding.postScriptName, resourceName: name, glyphs: needed))
+            }
             replacement += "/\(resourceName) \(Serializer.formatReal(showing.fontSize)) Tf "
             restoreFont = " /\(showing.fontResource) \(Serializer.formatReal(showing.fontSize)) Tf"
         }
@@ -163,7 +177,7 @@ extension PDFiumDocument {
         // no other glyph on the page moved or changed.
         guard try verify(updated: updated, pageIndex: pageIndex, objectIndex: objectIndex, newText: newText,
                          originalPage: page) else { return nil }
-        return SpliceOutcome(data: updated, coverageSatisfied: true, usedEmbedding: useEmbedding)
+        return SpliceOutcome(data: updated, coverageSatisfied: true, usedEmbedding: useEmbedding, fonts: fontRecords)
     }
 
     // MARK: - Pieces

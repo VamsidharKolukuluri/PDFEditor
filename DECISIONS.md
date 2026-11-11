@@ -326,6 +326,14 @@ movable — it is wrapped in `q M cm … Q` and the original path is re-issued a
 painting itself was never clipped by its own `W`, so it moves freely). Rotated
 pages stay read-only in both editors.
 
+**Font reuse (2026-11-11):** every embedding edit used to add another subset
+font to the page, so twenty edits in Helvetica cost twenty copies. The splicers
+now return `EmbeddedFontRecord`s (PostScript name, resource name, glyph set);
+the session keeps them per page and passes them back as `existingFonts`, and a
+later edit whose glyphs are a subset reuses the resource name without writing
+a font. A new glyph set still gets a fresh (sparse) subset. The registry is per
+document: reopening a different file clears it.
+
 Milestones: M7 content-stream splicer (text first, drop FidelityGuard
 re-pinning); M8 object selection, move and resize for images and vector paths
 (matrix edits), with handles; M9 path editing (segments/points, stroke/fill);

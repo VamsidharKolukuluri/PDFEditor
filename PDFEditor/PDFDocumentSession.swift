@@ -37,6 +37,17 @@ final class PDFDocumentSession {
     private var modelCache: [Int: PageModel] = [:]
     /// The bytes the engine document was opened from (for the splicers).
     private(set) var currentData: Data?
+    /// Fonts this editor has written into each page (page index → records), so
+    /// repeated edits reuse a subset instead of embedding another copy. Reset
+    /// when a different document is opened.
+    private var embeddedFonts: [Int: [EmbeddedFontRecord]] = [:]
+
+    private func remember(_ fonts: [EmbeddedFontRecord], page: Int) {
+        guard !fonts.isEmpty else { return }
+        var list = embeddedFonts[page] ?? []
+        for f in fonts where !list.contains(f) { list.append(f) }
+        embeddedFonts[page] = list
+    }
 
     /// Opens (or re-opens) the document from raw bytes, optionally with a password.
     func open(data: Data, password: String?) async {
@@ -44,6 +55,8 @@ final class PDFDocumentSession {
             state = .empty
             return
         }
+        // A different file (not an update of this one) starts a fresh font registry.
+        if let old = currentData, !data.starts(with: old.prefix(min(4096, old.count))) { embeddedFonts = [:] }
         closeEngineDoc()
         do {
             let result = try await PDFiumActor.run { () -> (PDFiumDocument, Int, [PointSize], Bool, Bool) in
@@ -390,6 +403,7 @@ final class PDFDocumentSession {
             }
             let package = face.flatMap { EmbeddedFontBuilder.package(for: $0, text: request.newText) }
             let preferEmbedding = style.family != nil
+            let knownFonts = embeddedFonts[request.pageIndex] ?? []
             func attempt(_ fallback: Data?) async -> PDFiumDocument.ReplaceOutcome? {
                 try? await PDFiumActor.run {
                     let doc = try PDFiumDocument(data: data, password: password)
@@ -407,9 +421,11 @@ final class PDFDocumentSession {
                 defer { doc.close() }
                 return try doc.splicingTextObject(originalData: data, pageIndex: request.pageIndex, objectIndex: objectIndex,
                                                   newText: request.newText, alignment: hint,
-                                                  embedding: package, preferEmbedding: preferEmbedding)
+                                                  embedding: package, preferEmbedding: preferEmbedding,
+                                                  existingFonts: knownFonts)
             }
             if let spliced, spliced.coverageSatisfied {
+                remember(spliced.fonts, page: request.pageIndex)
                 Logger(subsystem: "com.example.pdfeditor", category: "Edit")
                     .debug("spliced incremental update (+\(spliced.data.count - data.count) bytes, embedded font: \(spliced.usedEmbedding))")
                 return .applied(spliced.data, notice: nil)
@@ -460,17 +476,20 @@ final class PDFDocumentSession {
                 if let face, let package = EmbeddedFontBuilder.package(for: face, text: request.newText) { packages[name] = package }
             }
             let prefer = style.family != nil
+            let knownFonts = embeddedFonts[request.pageIndex] ?? []
             let spliced = try? await PDFiumActor.run { () -> PDFiumDocument.UnitSpliceOutcome? in
                 let doc = try PDFiumDocument(data: data, password: password)
                 defer { doc.close() }
                 return try doc.splicingUnit(originalData: data, pageIndex: request.pageIndex, objectIndices: indices, unitBounds: bounds,
                                             newText: request.newText, alignment: alignment, wrapsLines: wraps,
                                             embeddings: packages, preferEmbedding: prefer,
-                                            sizeScale: style.sizeScale ?? 1, color: style.color, rewriteAll: style.alignment != nil)
+                                            sizeScale: style.sizeScale ?? 1, color: style.color, rewriteAll: style.alignment != nil,
+                                            existingFonts: knownFonts)
             }
             if let spliced {
                 if spliced.isNoOp { return .applied(data, notice: nil) }
                 if spliced.coverageSatisfied {
+                    remember(spliced.fonts, page: request.pageIndex)
                     Logger(subsystem: "com.example.pdfeditor", category: "Edit")
                         .debug("spliced unit (+\(spliced.data.count - data.count) bytes, lines \(spliced.lineDelta >= 0 ? "+" : "")\(spliced.lineDelta))")
                     return .applied(spliced.data, notice: await notice(lineDelta: spliced.lineDelta, writtenBounds: spliced.writtenBounds, request: request))
