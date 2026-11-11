@@ -133,17 +133,20 @@ public struct PaintedObject: Equatable, Sendable {
     /// CTM in force at the painting operator.
     public var ctm: Matrix
     /// Whether the path also set a clip (`W`/`W*`): transforming it would
-    /// change what later content is clipped to.
+    /// change what later content is clipped to unless the clip is re-established.
     public var clipped: Bool
+    /// The clip operator used (`W` or `W*`) when `clipped`.
+    public var clipOperator: String?
     public var text: TextShowing?
 
     public init(kind: Kind, operationIndex: Int, startOperationIndex: Int? = nil, ctm: Matrix = .identity,
-                clipped: Bool = false, text: TextShowing? = nil) {
+                clipped: Bool = false, clipOperator: String? = nil, text: TextShowing? = nil) {
         self.kind = kind
         self.operationIndex = operationIndex
         self.startOperationIndex = startOperationIndex ?? operationIndex
         self.ctm = ctm
         self.clipped = clipped
+        self.clipOperator = clipOperator
         self.text = text
     }
 }
@@ -205,6 +208,7 @@ public struct ContentWalker {
         var pathClosedSinglePoint = false
         var pathStart: Int? = nil
         var pathClipped = false
+        var pathClipOperator: String? = nil
         var beginText = -1
         var lastShowingInBT: Int? = nil   // index into `objects`
         var showingsInBT: [Int] = []      // objects created since the current BT
@@ -292,10 +296,10 @@ public struct ContentWalker {
                 let paints = stroke || fill
                 if paints, pathPoints > 1 || (pathPoints == 1 && pathClosedSinglePoint && stroke && !fill) {
                     objects.append(PaintedObject(kind: .path, operationIndex: i, startOperationIndex: pathStart ?? i,
-                                                 ctm: g.ctm, clipped: pathClipped))
+                                                 ctm: g.ctm, clipped: pathClipped, clipOperator: pathClipOperator))
                 }
-                pathPoints = 0; pathClosedSinglePoint = false; pathStart = nil; pathClipped = false
-            case "W", "W*": pathClipped = true
+                pathPoints = 0; pathClosedSinglePoint = false; pathStart = nil; pathClipped = false; pathClipOperator = nil
+            case "W", "W*": pathClipped = true; pathClipOperator = op.name
             case "Do":
                 guard let name = o.first?.nameValue else { break }
                 switch xobjectKind(name) {

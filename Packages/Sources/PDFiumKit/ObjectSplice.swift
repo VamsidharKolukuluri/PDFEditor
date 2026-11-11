@@ -74,9 +74,19 @@ extension PDFiumDocument {
             guard index < walker.objects.count, let obj = FPDFPage_GetObject(page, Int32(index)) else { return declineObjects() }
             let object = walker.objects[index]
             guard object.kind != .text else { return declineObjects() } // text goes through the unit splicer
-            guard !object.clipped else { return declineObjects() }      // the clip would change for everything after
+            // A shading's extent is its clip: moving the gradient alone can't move it.
+            if object.kind == .shading, transform != nil { return declineObjects() }
             let startOp = operations[object.startOperationIndex], endOp = operations[object.operationIndex]
             let range = startOp.range.lowerBound..<endOp.range.upperBound
+            // A path that also clips: after our `Q` the clip must be set again,
+            // untransformed, so everything that follows is clipped as before.
+            let clipAgain: String = {
+                guard object.clipped, let w = object.clipOperator else { return "" }
+                // The clip operator sits between construction and painting; keep construction only.
+                let construction = String(decoding: bytes[startOp.range.lowerBound..<endOp.range.lowerBound], as: UTF8.self)
+                    .replacingOccurrences(of: " W* ", with: " ").replacingOccurrences(of: " W ", with: " ")
+                return " " + construction + " \(w) n"
+            }()
             guard spans.contains(where: { $0.range.lowerBound <= range.lowerBound && range.upperBound <= $0.range.upperBound }) else { return declineObjects() }
 
             var l: Float = 0, b: Float = 0, r: Float = 0, t: Float = 0
@@ -84,7 +94,7 @@ extension PDFiumDocument {
             let before = PageRect(minX: Double(l), minY: Double(b), maxX: Double(r), maxY: Double(t))
 
             if delete {
-                edits.append((range, ""))
+                edits.append((range, clipAgain.trimmingCharacters(in: .whitespaces)))
                 expected.append((index, nil))
                 continue
             }
@@ -114,7 +124,7 @@ extension PDFiumDocument {
                 return declineObjects() // colour/width only mean something for paths
             }
             let body = String(decoding: bytes[startOp.range.lowerBound..<endOp.range.lowerBound], as: UTF8.self)
-            edits.append((range, prefix + body + painting + " Q"))
+            edits.append((range, prefix + body + painting + " Q" + clipAgain))
             expected.append((index, transform.map { Self.transformed(before, by: $0) } ?? before))
         }
 

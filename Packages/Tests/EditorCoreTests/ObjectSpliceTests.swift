@@ -282,4 +282,33 @@ struct PathSpliceTests {
         #expect(before.count == now.count)
         for (b, a) in zip(before, now) { #expect(abs(b.originX - a.originX) < 0.01 && abs(b.originY - a.originY) < 0.01) }
     }
+
+    /// A path that both paints and clips: it moves, and the content after it is
+    /// still clipped by the original (unmoved) path.
+    @Test
+    func clippingPathMovesAndKeepsItsClip() async throws {
+        let content = "q 0 0 1 rg 20 20 60 40 re W f 1 0 0 rg 0 0 200 100 re f Q BT /F1 12 Tf 20 80 Td (Hello) Tj ET"
+        let data = makeClassicPDF(contents: content)
+        let outcome = try await PDFiumActor.run { () -> PDFiumDocument.ObjectSpliceOutcome? in
+            let doc = try PDFiumDocument(data: data); defer { doc.close() }
+            return try doc.splicingObjects(originalData: data, pageIndex: 0, objectIndices: [0], transform: PDFiumDocument.transform(moving: 10, 5))
+        }
+        let reason = await PDFiumDocument.lastSpliceDecline ?? "-"
+        let result = try #require(outcome, Comment(rawValue: reason))
+        let b = result.newBounds[0]
+        #expect(abs(b.minX - 30) < 0.5 && abs(b.minY - 25) < 0.5)
+        // The red fill is still clipped to the original 20,20 60×40 box: render and sample.
+        let image = try await PDFiumActor.run { () -> CGImage in
+            let doc = try PDFiumDocument(data: result.data); defer { doc.close() }
+            return try doc.renderPage(at: 0, pixelWidth: 400, pixelHeight: 200, scale: 2).cgImage
+        }
+        func rgb(_ px: Double, _ py: Double) -> (r: Int, g: Int, b: Int) { samplePixel(image, x: Int(px * 2), y: Int((100 - py) * 2)) }
+        let outside = rgb(150, 80)        // outside the clip: page white
+        #expect(outside.r > 240 && outside.g > 240 && outside.b > 240, "\(outside)")
+        let insideRed = rgb(25, 22)       // inside the clip, left of the moved blue rect: red
+        #expect(insideRed.r > 200 && insideRed.g < 80, "\(insideRed)")
+        // The clipping path paints before its own clip applies, so the moved blue rect shows at its new place.
+        let movedBlue = rgb(85, 62)
+        #expect(movedBlue.b > 200 && movedBlue.r < 80, "\(movedBlue)")
+    }
 }

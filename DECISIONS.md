@@ -315,6 +315,17 @@ Parser fuzzing (truncation at many offsets, random byte flips, garbage content
 streams and filter input, operator soup) runs in the suite: everything must
 throw or return, never trap.
 
+**Second fixture and clip handling (2026-11-11):** a three-page fixture with
+CJK text (Type0 / Identity-H — the two-byte code path, now verified), a rotated
+page, a drawn-in PDF page (form XObject), a clipped image, a dashed stroke and a
+gradient. Sweeping every object on every page surfaced two rules: a shading's
+visible extent is its clip, so transforming the gradient alone is declined by
+design (delete works); a path that both paints and clips (`re W f`) is now
+movable — it is wrapped in `q M cm … Q` and the original path is re-issued as
+`… W n` afterwards, so later content stays clipped exactly as before (the
+painting itself was never clipped by its own `W`, so it moves freely). Rotated
+pages stay read-only in both editors.
+
 Milestones: M7 content-stream splicer (text first, drop FidelityGuard
 re-pinning); M8 object selection, move and resize for images and vector paths
 (matrix edits), with handles; M9 path editing (segments/points, stroke/fill);

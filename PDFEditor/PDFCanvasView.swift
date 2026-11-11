@@ -806,6 +806,9 @@ struct PDFCanvasView: NSViewRepresentable {
             let zoom = currentZoom
             for layout in pageLayout() where layout.frame.insetBy(dx: -4, dy: -4).contains(p) {
                 guard let model = models[layout.index] else { continue }
+                // Rotated pages are shown but not edited: the geometry on screen is
+                // the rotated one, the content's isn't, and the two aren't mapped yet.
+                guard model.rotation == 0 else { return nil }
                 var best: (ArrangeSelection, Double)?
                 func consider(_ sel: ArrangeSelection, slop: CGFloat) {
                     let rect = documentRect(for: sel.bounds, layout: layout, zoom: zoom)
@@ -1049,6 +1052,11 @@ struct PDFCanvasView: NSViewRepresentable {
         /// Turns a click or drag into an insert request on the page under it.
         private func placeInsert(_ tool: ViewerState.InsertTool, from a: CGPoint, to b: CGPoint) {
             guard let layout = pageLayout().first(where: { $0.frame.insetBy(dx: -4, dy: -4).contains(a) }) else { return }
+            if let model = models[layout.index], model.rotation != 0 {
+                documentView?.toolTip = String(localized: "This page is rotated; inserting isn’t available on it yet.")
+                NSSound.beep()
+                return
+            }
             let pa = pagePoint(fromDocumentPoint: a, layout: layout), pb = pagePoint(fromDocumentPoint: b, layout: layout)
             let dragged = hypot(b.x - a.x, b.y - a.y) > 3
             var rect = PDFiumDocument.PageRect(minX: min(pa.x, pb.x), minY: min(pa.y, pb.y), maxX: max(pa.x, pb.x), maxY: max(pa.y, pb.y))
