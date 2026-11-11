@@ -4,7 +4,7 @@
 
 ### Engine (`Scripts/test-packages.sh`)
 
-104 tests (several parameterized) passing, zero warnings, Swift 6 strict
+109 tests (several parameterized) passing, zero warnings, Swift 6 strict
 concurrency. Repeated full runs are stable.
 
 | Brief test | What is checked | Status |
@@ -33,6 +33,8 @@ concurrency. Repeated full runs are stable.
 | Insert / replace | New rectangle + line land on top with the right style; inserted text uses an embedded Georgia subset and is editable losslessly afterwards; JPEG passes through, PNG becomes Flate RGB + SMask; replacing an image keeps its frame and pixel size changes | ✅ |
 | Robustness sweep | Every object × {move, delete, restyle} and every unit edit across the fixture; declines only for text objects (object splicer) and image restyles; classic xref, xref-stream and standard-14 font files splice | ✅ |
 | Vertices | Add after an anchor / split a curve / grow a rectangle into a polygon; remove including the start point; a table gains and loses a vertex with all text exact | ✅ |
+| Fuzz | Truncated/corrupted files, garbage content and filter input, CFF garbage: no crash; an update on a reconstructed file re-reads | ✅ |
+| CFF subset | SF Mono / SF Pro Text programs shrink below half, header intact, re-subsetting is a fixed point; rendered by PDFium in the embedding tests | ✅ |
 | PDFSyntax | Lexer/parser, Flate round trip, PNG predictor, ASCII filters, pages + content via xref table and xref stream (object streams), broken-xref reconstruction, incremental update on both xref styles | ✅ |
 | Consecutive cells | Editing R3C1, R3C2, R3C3 one after another all apply (PDFium's generated trailing space is not a coverage failure) | ✅ |
 | Fidelity | Header band colour and coloured text survive an edit | ✅ |

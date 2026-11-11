@@ -319,3 +319,29 @@ func numGlyphs(_ data: Data) -> Int {
     }
     return -1
 }
+
+
+@Suite struct CFFSubsetTests {
+    /// SF Mono / SF Pro Text (CFF) subset to a fraction of their size while
+    /// keeping glyph ids; the splice tests render the result through PDFium.
+    @Test func cffProgramsShrink() throws {
+        for family in ["SF Mono", "SF Pro Text"] {
+            guard let face = FallbackFontProvider.embeddable(family: family, matching: "Helvetica"), face.isCFF else { continue }
+            let package = try #require(EmbeddedFontBuilder.package(for: face, text: "Subset 123"))
+            #expect(package.isCFF)
+            #expect(package.program.count < face.data.count / 2, "\(family): \(package.program.count) of \(face.data.count)")
+            #expect(package.program.first == 1) // still a CFF header
+            // Re-subsetting the subset with the same glyphs is a fixed point in size.
+            let again = try #require(CFFSubsetter.subset(package.program, glyphs: Set(package.widths.keys)))
+            #expect(abs(again.count - package.program.count) <= 8)
+        }
+    }
+
+    @Test func garbageIsRefusedNotCrashed() {
+        var rng = SystemRandomNumberGenerator()
+        for _ in 0..<200 {
+            let bytes = [1, 0, 4, 1] + (0..<Int.random(in: 0...300, using: &rng)).map { _ in UInt8.random(in: 0...255, using: &rng) }
+            _ = CFFSubsetter.subset(Data(bytes), glyphs: [1, 2, 3])
+        }
+    }
+}

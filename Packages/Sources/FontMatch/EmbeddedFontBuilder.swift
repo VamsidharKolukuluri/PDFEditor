@@ -45,7 +45,8 @@ public enum EmbeddedFontBuilder {
 
             let program: Data
             if face.isCFF {
-                program = face.data
+                // Sparse subset (glyph ids kept); the whole program if the CFF is unusual.
+                program = CFFSubsetter.subset(face.data, glyphs: Set(gids)) ?? face.data
             } else {
                 guard let subset = TrueTypeSubsetter.subset(face.data, glyphs: Set(gids)) else { return nil }
                 program = subset

@@ -305,6 +305,16 @@ every splicer over every object and unit of the fixtures and over classic,
 xref-stream and PDFium-written files: each call must apply with verification or
 decline cleanly, and declines are only allowed where they are by design.
 
+**CFF subsetting and parser hardening (2026-11-11):** `CFFSubsetter` keeps
+the CFF structure (charset, encoding, Private DICTs with their local Subrs,
+FDArray/FDSelect for CID-keyed fonts, global subrs) and replaces unused
+charstrings with a bare `endchar`; DICT offsets are re-encoded as fixed 5-byte
+integers so a three-pass layout converges. SF Mono / SF Pro Text subsets drop
+to under half their size with glyph ids intact, and PDFium renders them.
+Parser fuzzing (truncation at many offsets, random byte flips, garbage content
+streams and filter input, operator soup) runs in the suite: everything must
+throw or return, never trap.
+
 Milestones: M7 content-stream splicer (text first, drop FidelityGuard
 re-pinning); M8 object selection, move and resize for images and vector paths
 (matrix edits), with handles; M9 path editing (segments/points, stroke/fill);

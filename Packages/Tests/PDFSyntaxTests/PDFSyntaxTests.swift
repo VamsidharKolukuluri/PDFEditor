@@ -193,3 +193,68 @@ func makeXrefStreamPDF(contents: String) -> Data {
         #expect(walker.objects[0].text?.matrix.e == 72)
     }
 }
+
+/// Malformed input must never crash: truncated files, flipped bytes, garbage
+/// content streams and garbage filter input all have to come back as a thrown
+/// error or a (possibly empty) result.
+@Suite struct ParserRobustnessTests {
+    @Test func truncatedAndCorruptedFilesDoNotCrash() throws {
+        let original = makeXrefStreamPDF(contents: "BT /F1 12 Tf 20 50 Td (Hello) Tj ET 0 0 m 50 50 l S")
+        let classic = makeClassicPDF(contents: "BT /F1 12 Tf 20 50 Td (Hello) Tj ET")
+        var survived = 0
+        for base in [original, classic] {
+            for cut in stride(from: 1, to: base.count, by: max(1, base.count / 60)) {
+                _ = try? PDFFile(data: base.prefix(cut))
+                survived += 1
+            }
+            var rng = SystemRandomNumberGenerator()
+            for _ in 0..<200 {
+                var bytes = [UInt8](base)
+                for _ in 0..<Int.random(in: 1...8, using: &rng) {
+                    bytes[Int.random(in: 0..<bytes.count, using: &rng)] = UInt8.random(in: 0...255, using: &rng)
+                }
+                if let file = try? PDFFile(data: Data(bytes)) {
+                    // Everything reachable must also be safe to walk.
+                    if let pages = try? file.pages() {
+                        for page in pages { _ = try? file.contentStreams(of: page) }
+                    }
+                }
+                survived += 1
+            }
+        }
+        #expect(survived > 0)
+    }
+
+    @Test func garbageContentAndFiltersDoNotCrash() {
+        var rng = SystemRandomNumberGenerator()
+        for _ in 0..<300 {
+            let bytes = (0..<Int.random(in: 0...400, using: &rng)).map { _ in UInt8.random(in: 0...255, using: &rng) }
+            let ops = ContentTokenizer.operations(in: bytes)
+            _ = ContentWalker(operations: ops, xobjectKind: { _ in "Image" }, hasShading: { _ in true })
+            _ = PathGeometry.parse(ops[...])
+            _ = try? Filters.flateDecode(Data(bytes))
+            _ = Filters.ascii85Decode(Data(bytes))
+            _ = Filters.asciiHexDecode(Data(bytes))
+            _ = Filters.runLengthDecode(Data(bytes))
+            _ = try? LZW.decode(Data(bytes), earlyChange: true)
+            _ = try? Filters.applyPredictor(Data(bytes), parms: ["Predictor": .integer(12), "Columns": .integer(Int.random(in: 0...9, using: &rng))], resolve: { $0 })
+        }
+        // Operator-shaped garbage too.
+        let soup = "q 1 0 0 1 cm BT /F 0 Tf Tj TJ [ ] TJ ( Tj << /A >> BI /W x ID EI Q Q Q re f m l c v y h W n sh Do BT ET ET"
+        let ops = ContentTokenizer.operations(in: Array(soup.utf8))
+        _ = ContentWalker(operations: ops, xobjectKind: { _ in nil }, hasShading: { _ in false })
+        #expect(!ops.isEmpty)
+    }
+
+    @Test func incrementalUpdateOnReconstructedFileStillReads() throws {
+        var data = makeClassicPDF(contents: "BT /F1 12 Tf 20 50 Td (Hello) Tj ET")
+        data = Data(String(decoding: data, as: UTF8.self).replacingOccurrences(of: "startxref\n", with: "startxref\n99").utf8)
+        let file = try PDFFile(data: data)
+        #expect(file.wasReconstructed)
+        var update = try IncrementalUpdate(file: file)
+        let page = try file.pages()[0]
+        update.replace(file.contentRefs(of: page)[0], with: .stream(dict: [:], data: Data("BT /F1 12 Tf 20 50 Td (Bye) Tj ET".utf8)))
+        let reread = try PDFFile(data: update.data())
+        #expect(try reread.contentStreams(of: try reread.pages()[0])[0].data == Data("BT /F1 12 Tf 20 50 Td (Bye) Tj ET".utf8))
+    }
+}
