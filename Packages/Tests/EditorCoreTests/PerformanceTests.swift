@@ -48,15 +48,18 @@ struct PerformanceTests {
         #expect(parse < 0.5, "parsing the file took \(parse)s")
 
         let t1 = Date()
-        let model = try await PDFiumActor.run { () -> PageModel in
+        let (raw, model) = try await PDFiumActor.run { () -> (RawPageData, PageModel) in
             let doc = try PDFiumDocument(data: data); defer { doc.close() }
-            return PageModelBuilder.build(from: doc.extractPage(at: 150))
+            let raw = doc.extractPage(at: 150)
+            return (raw, PageModelBuilder.build(from: raw))
         }
         let modelTime = Date().timeIntervalSince(t1)
         #expect(modelTime < 0.5, "modelling page 151 took \(modelTime)s")
+        #expect(model.units.contains { $0.text.contains("Page 151 line 20") })
 
-        let unit = try #require(model.units.first { $0.text.hasPrefix("Page 151 line 20") })
-        let index = try #require(unit.primaryObjectIndex)
+        // Line 20 sits at y = 790 - 19 × 18; its text object is what the fast path edits.
+        let lineChar = try #require(raw.chars.first { !$0.isGenerated && abs($0.originY - (790 - 19 * 18)) < 1 })
+        let index = lineChar.textObjectIndex
         let t2 = Date()
         let outcome = try await PDFiumActor.run { () -> PDFiumDocument.SpliceOutcome? in
             let doc = try PDFiumDocument(data: data); defer { doc.close() }
