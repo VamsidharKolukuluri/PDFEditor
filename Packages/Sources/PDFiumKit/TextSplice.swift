@@ -291,8 +291,14 @@ extension PDFiumDocument {
     func measureAdvance(_ text: String, font: FPDF_FONT, page: FPDF_PAGE, showing: TextShowing, codeWidth: Int) -> Double? {
         guard !text.isEmpty else { return 0 }
         // A sentinel glyph after the text gives the last character's advance.
-        let sentinel = text.first!
-        guard let obj = FPDFPageObj_CreateTextObj(rawHandle, font, Float(showing.fontSize)) else { return nil }
+        let sentinel = text.first(where: { !$0.isWhitespace }) ?? text.first!
+        // Measure at a comfortable size and scale back. Many producers set the
+        // font at 1pt and carry the real size in the text matrix; at 1pt the
+        // text page can't tell two glyphs apart and the count check below
+        // fails, which refused every edit in those files. Advances are linear
+        // in size, so the result is the same as measuring at the real size.
+        let measureSize: Double = 100
+        guard let obj = FPDFPageObj_CreateTextObj(rawHandle, font, Float(measureSize)) else { return nil }
         setObjectText(obj, text + String(sentinel))
         var m = FS_MATRIX(a: 1, b: 0, c: 0, d: 1, e: 0, f: 0)
         FPDFPageObj_SetMatrix(obj, &m)
@@ -314,7 +320,7 @@ extension PDFiumDocument {
         }
         let glyphCount = text.unicodeScalars.count
         guard xs.count == glyphCount + 1 else { return nil }
-        let glyphAdvance = xs.last! - xs.first!
+        let glyphAdvance = (xs.last! - xs.first!) * showing.fontSize / measureSize
         let spaces = codeWidth == 1 ? text.unicodeScalars.filter { $0 == " " }.count : 0
         return (glyphAdvance + Double(glyphCount) * showing.charSpacing + Double(spaces) * showing.wordSpacing)
             * showing.horizontalScale
@@ -327,19 +333,43 @@ extension PDFiumDocument {
         // Characters come out in reading order, which for a right-to-left script
         // runs the opposite way to the page. Measure the extent instead: from
         // the leftmost origin to the rightmost, plus that glyph's own advance.
-        var glyphs: [(x: Double, unicode: UInt32)] = []
+        var glyphs: [(x: Double, unicode: UInt32, index: Int32)] = []
         for i in 0..<Int(FPDFText_CountChars(textPage)) {
             let i32 = Int32(i)
             guard FPDFText_IsGenerated(textPage, i32) == 0, FPDFText_GetTextObject(textPage, i32) == object else { continue }
             var x: Double = 0, y: Double = 0
             FPDFText_GetCharOrigin(textPage, i32, &x, &y)
-            glyphs.append((x, FPDFText_GetUnicode(textPage, i32)))
+            glyphs.append((x, FPDFText_GetUnicode(textPage, i32), i32))
         }
         FPDFText_ClosePage(textPage)
         guard let leftmost = glyphs.min(by: { $0.x < $1.x }), let rightmost = glyphs.max(by: { $0.x < $1.x }),
               let scalar = UnicodeScalar(rightmost.unicode) else { return nil }
-        guard let lastAdvance = measureAdvance(String(Character(scalar)), font: font, page: page, showing: showing, codeWidth: codeWidth) else { return nil }
+        // The last glyph's own advance: measured in a scratch object when that
+        // works, and from the text page's advance box when it doesn't — which
+        // is whenever the line ends in a space, since the text page drops a
+        // whitespace-only scratch run and the measurement comes back empty.
+        // That single case refused every edit in a whole family of files.
+        let lastAdvance: Double
+        if let measured = measureAdvance(String(Character(scalar)), font: font, page: page, showing: showing, codeWidth: codeWidth) {
+            lastAdvance = measured
+        } else if let loose = looseAdvance(of: rightmost.index, page: page), showing.matrix.xScale > 0 {
+            let spacing = showing.charSpacing + (codeWidth == 1 && scalar == " " ? showing.wordSpacing : 0)
+            lastAdvance = loose / showing.matrix.xScale + spacing * showing.horizontalScale
+        } else {
+            return nil
+        }
         return (rightmost.x - leftmost.x) / showing.matrix.xScale + lastAdvance
+    }
+
+    /// The page-space width of a character's advance box — origin to the next
+    /// glyph's origin, which is defined for a space as much as for a letter.
+    private func looseAdvance(of index: Int32, page: FPDF_PAGE) -> Double? {
+        guard let textPage = FPDFText_LoadPage(page) else { return nil }
+        defer { FPDFText_ClosePage(textPage) }
+        var rect = FS_RECTF()
+        guard FPDFText_GetLooseCharBox(textPage, index, &rect) != 0 else { return nil }
+        let width = Double(rect.right - rect.left)
+        return width > 0 ? width : nil
     }
 
     /// Opens the updated bytes and checks the result object by object.

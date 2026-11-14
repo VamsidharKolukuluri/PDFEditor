@@ -8,8 +8,10 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 DIR="${1:-/tmp/corpus}"
 COUNT="${2:-10}"
-APP=$(xcodebuild -scheme PDFEditor -configuration Debug -destination 'platform=macOS' -showBuildSettings 2>/dev/null \
-      | awk -F' = ' '/ BUILT_PRODUCTS_DIR/ {print $2}' | head -1)/PDFEditor.app
+# PDFEDITOR_APP overrides the app to drive, so a long run can use a snapshot
+# copy while the build in DerivedData changes underneath it.
+APP="${PDFEDITOR_APP:-$(xcodebuild -scheme PDFEditor -configuration Debug -destination 'platform=macOS' -showBuildSettings 2>/dev/null \
+      | awk -F' = ' '/ BUILT_PRODUCTS_DIR/ {print $2}' | head -1)/PDFEditor.app}"
 LOG=/tmp/app-smoke-stream.log
 
 pkill -9 -f "log stream" 2>/dev/null
@@ -25,7 +27,10 @@ SCRIPT="$SCRIPT|arrangecmd:delete|wait:2000|key:undo|wait:1500|pagecmd:rotateRig
 
 pass=0; fail=0; failed=()
 # Largest files first: they have real text and graphics, not single icons.
-for f in $(ls -S "$DIR"/*.pdf 2>/dev/null | head -"$COUNT"); do
+# A third argument skips that many from the top, so successive runs can walk
+# further down a big corpus instead of repeating the same files.
+SKIP="${3:-0}"
+for f in $(ls -S "$DIR"/*.pdf 2>/dev/null | tail -n +"$((SKIP + 1))" | head -"$COUNT"); do
     name=$(basename "$f")
     cp "$f" /tmp/app-smoke.pdf
     pkill -9 -f "PDFEditor.app/Contents/MacOS/PDFEditor" 2>/dev/null; sleep 1

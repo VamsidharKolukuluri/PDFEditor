@@ -502,6 +502,25 @@ a paragraph with the text it already holds — where nothing should move —
 works in all four. Rendering was inspected, not just extraction: joined forms,
 conjuncts and the reordered short-i all draw correctly.
 
+## Measuring an advance
+
+Two things the splicer measures through a scratch PDFium text object turned out
+to fail for whole families of files, and both are now written down.
+
+The scratch object was created at the font's own `Tf` size. A great many
+producers — CoreGraphics among them — set the font at 1pt and carry the real
+size in the text matrix, and at 1pt the text page cannot tell two glyphs
+apart, so the character count the measurement relies on came back wrong. It is
+now measured at 100pt and scaled back; advances are linear in size, so this is
+exact.
+
+The last glyph of a line is often a space, and the text page drops a
+whitespace-only scratch run altogether. For that case the advance comes from
+the text page's *loose* character box — origin to next origin — which is
+defined for a space as much as for a letter. Together these took the lossless
+text edit rate across 1,940 real PDFs from 321/380 to 362/380; the remaining
+18 are fonts whose mapping can't be learned or whose encoding can't be written.
+
 ## Why text on a rotated page is still read-only
 
 Worth writing down, because the obvious relaxation looks right and isn't.

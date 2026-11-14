@@ -169,6 +169,30 @@ them against the originals by eye.
 | Tagged PDF (marked content survives an edit) | — |
 | Two fonts sharing one BaseFont name (PDFium regenerates against the right one) | — |
 
+## Real-world sweep, 2026-11-15
+
+| Check | Result |
+| --- | --- |
+| Every PDF on this Mac (1,940 files, 184 MB) parsed by the pure-Swift layer | 1,940 / 1,940 |
+| Page imported into a three-page target | 1,940 / 1,940 |
+| Page rotate and delete | 354 / 354 |
+| Object moves | 1,817 / 1,819 (2 refused: operator straddles two content streams) |
+| Lossless text edit of the first editable unit, Quartz-verified | 362 / 380 (14 fonts whose mapping can't be learned, 4 encodings the splicer can't write) |
+| Built app driven through a full scripted session (edit, arrange, duplicate, delete, undo, rotate, undo) | 36 / 36, no crash reports |
+
+The text-edit figure was 321 / 380 before two fixes the same day: a line
+ending in a space could not have its advance measured (PDFium's text page
+drops a whitespace-only scratch run), and the scratch object was created at
+the raw `Tf` size, which for the many producers that set 1pt and scale in the
+text matrix is too small to measure.
+
+The app sweep found a crash: four of thirty-six sessions died on ⌘Z with
+`EXC_BAD_ACCESS` in `-[_NSUndoStack popAndInvoke]`. The inline editor's text
+view registered its typing with the window's undo manager, which doesn't retain
+targets, so undo after Apply invoked a freed text view. It now has a private
+undo manager. Ten runs on the two worst documents and a fresh 36-document
+sweep afterwards: no crash.
+
 ## Editing while pages are being drawn
 
 Everything PDFium does goes through one global actor, so an edit shares a
