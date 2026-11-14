@@ -38,8 +38,9 @@ geometry, with CoreText for font matching.
 - **Scripts that shape and reorder** — Arabic, Hebrew, the Indic family, Thai —
   are editable a line at a time. The line is reshaped as a whole and redrawn, so
   letters join correctly, vowel signs land where they belong and right-to-left
-  text grows from its right edge. Paragraphs in these scripts, and lines the
-  editor can't rewrite faithfully, say so and change nothing.
+  text grows from its right edge. Paragraphs rewrap, with the line breaks the
+  language calls for — Thai has no spaces to break at. Text the editor can't
+  rewrite faithfully says so and changes nothing.
 - Rotated pages: everything can be moved, resized, restyled or deleted; text on
   them is read-only for now — the app says so on hover.
 - **Merge:** File › Insert Pages from PDF… copies another document's pages in,

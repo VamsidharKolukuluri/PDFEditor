@@ -462,16 +462,41 @@ Four decisions worth recording:
   in the file either way. Reading them there took Devanagari from 5 lines in 30
   to 30 in 30.
 
+Paragraphs are rebroken by CoreText's typesetter rather than by us, because
+where a line may break is a property of the language: Thai and Khmer are
+written without spaces and need a dictionary to break at all. The rewritten
+paragraph keeps the baseline and spacing the old one had, so it sits where it
+sat; the app warns when the line count changes or the text outgrows its column.
+
 Mixed-direction lines are verified by character content rather than exact
 order: a sentence that quotes a Latin name has no single order a writer and a
 reader agree on, but nothing may be lost, gained or swapped. Single-direction
 lines keep the strict check.
 
+Three things a reader and a writer can legitimately disagree about, which
+verification therefore tolerates: where the spaces fall, since a PDF stores
+gaps between glyphs and not spaces; which way a bracket faces, since right-to-
+left text mirrors them; and where neutral characters sit, since `1.` in an
+Arabic sentence is read back as `.1`. None of these change what is drawn.
+
 Measured on Apple's own macOS licence in four scripts, rewriting every shaped
-line on page 1: Arabic 24/30, Hebrew 25/30, Devanagari 30/30, Thai 2/2. The
-rest are refused with the document untouched and a reason given. Rendering was
-inspected, not just extraction — joined forms, conjuncts and the reordered
-short-i all draw correctly.
+paragraph on page 1: Arabic 11/17, Hebrew 10/15, Devanagari 9/10, Thai 10/10.
+The rest are refused with the document untouched and a reason given. Rewriting
+a paragraph with the text it already holds — where nothing should move —
+works in all four. Rendering was inspected, not just extraction: joined forms,
+conjuncts and the reordered short-i all draw correctly.
+
+## A clipping path is not a line on the page
+
+Whether a path is painted is decided by the operator it was drawn with, not by
+the colours in force at the time. Asking only about the colour — which is what
+the extractor did — made every clipping rectangle look like a stroked shape.
+Converters emit one such rectangle per line of text, and their horizontal edges
+were being read as rules between paragraphs, so three of the four licence
+documents came out as fifty-odd loose lines with no paragraph anywhere. Reading
+the painting operator instead takes Arabic from 53 units and no paragraphs to
+17 units and 13 paragraphs, and stops clip rectangles appearing as selectable
+shapes in Arrange mode.
 
 Milestones: M7 content-stream splicer (text first, drop FidelityGuard
 re-pinning); M8 object selection, move and resize for images and vector paths

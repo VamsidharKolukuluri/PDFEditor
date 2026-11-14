@@ -179,7 +179,10 @@ lines split across many text objects and fonts subset to the glyphs they used.
 | --- | --- |
 | Shaped text written as glyph ids reads back as the text typed in | Arabic, Hebrew, Devanagari, Thai |
 | A whole line rewritten in a page macOS itself drew | 4/4 scripts |
-| Every shaped line on page 1 of the real licence, rewritten in turn | Arabic 24/30, Hebrew 25/30, Devanagari 30/30, Thai 2/2 |
+| Every shaped paragraph on page 1 of the real licence, rewritten in turn | Arabic 11/17, Hebrew 10/15, Devanagari 9/10, Thai 10/10 |
+| A paragraph rewritten with the text it already holds, where nothing should move | all four scripts |
+| A paragraph rebroken into lines, including Thai, which has no spaces | yes |
+| Clipping paths are not mistaken for rules between paragraphs | yes |
 | Refused lines leave the document untouched, with a reason | yes |
 | Edited file is still the original bytes plus an update | yes |
 | Rendering inspected, not just extraction | joined forms, conjuncts, reordered short-i all correct |
@@ -190,5 +193,7 @@ Worth knowing by hand:
   either side of it, and that the line grows leftward from its right edge.
 - Type into a Devanagari line with a short-i and copy the result out of Preview:
   it should come back in the order it was typed, not the order it is drawn.
+- Add a sentence to an Arabic or Thai paragraph and check it rewraps, and that
+  the warning appears if it now runs into what follows.
 - A line that is refused should say so and change nothing.
 - A reshaped line that outgrows its column should warn about the overlap.

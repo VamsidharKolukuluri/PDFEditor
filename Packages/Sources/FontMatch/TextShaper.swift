@@ -40,6 +40,43 @@ public enum TextShaper {
         CoreTextLock.withLock { shape(text, font: CTFontCreateWithName(postScriptName as CFString, 1, nil)) }
     }
 
+    /// Breaks `text` into lines no wider than `width` and shapes each one.
+    ///
+    /// The breaking is CoreText's, not ours, because knowing where a line may
+    /// break is a property of the language: Thai and Khmer are written without
+    /// spaces and need a dictionary to break at all, Arabic has its own rules
+    /// about which letters may be parted, and a wrong break is a visible error
+    /// rather than a small infelicity.
+    ///
+    /// `width` is in the same units as the font's point size, so a font made at
+    /// size 1000 wants a width in 1/1000 em. Call with `CoreTextLock` held.
+    static func shapeParagraph(_ text: String, font: CTFont, width: Double) -> [(shaping: Shaping, text: String)]? {
+        guard !text.isEmpty, width > 0 else { return nil }
+        let attributes: [CFString: Any] = [kCTFontAttributeName: font, kCTLigatureAttributeName: 1]
+        guard let attributed = CFAttributedStringCreate(nil, text as CFString, attributes as CFDictionary) else { return nil }
+        let typesetter = CTTypesetterCreateWithAttributedString(attributed)
+        let utf16 = Array(text.utf16)
+        var lines: [(Shaping, String)] = []
+        var start = 0
+        while start < utf16.count {
+            var count = CTTypesetterSuggestLineBreak(typesetter, start, width)
+            // A single word wider than the column still has to go somewhere.
+            if count <= 0 { count = utf16.count - start }
+            let slice = Array(utf16[start..<min(start + count, utf16.count)])
+            let lineText = String(decoding: slice, as: UTF16.self)
+            // Trailing spaces and the break character itself belong to the
+            // break, not to the line's glyphs.
+            let trimmed = String(lineText.reversed().drop { $0.isWhitespace || $0.isNewline }.reversed())
+            if !trimmed.isEmpty {
+                guard let shaping = shape(trimmed, font: font) else { return nil }
+                lines.append((shaping, trimmed))
+            }
+            start += count
+            if lines.count > 4096 { return nil }   // runaway guard
+        }
+        return lines.isEmpty ? nil : lines
+    }
+
     /// Core shaping. Offsets are in whatever units the font's point size implies,
     /// so a font made at size 1000 yields 1/1000 em directly.
     /// Call with `CoreTextLock` held.
@@ -113,8 +150,13 @@ public enum TextShaper {
         let width = Double(CTLineGetTypographicBounds(line, nil, nil, nil))
         let covered = glyphs.reduce(0) { $0 + $1.characters.count }
         let scalars = text.unicodeScalars.count
-        let inOrder = ordered.map(\.offset) == Array(ordered.indices)
-        let reordered = !inOrder || glyphs.count != scalars
+        // Reordering means the glyphs don't sit in the order the characters
+        // were typed. The test is the string indices read along the line, not
+        // the order CoreText happened to hand the glyphs back in: a shaper may
+        // emit them already arranged, and the Devanagari short-i still moved.
+        let indices = ordered.map(\.element.stringIndex)
+        let monotonic = zip(indices, indices.dropFirst()).allSatisfy { $0 <= $1 }
+        let reordered = !monotonic || glyphs.count != scalars
         // Direction: walk the glyphs left to right and see which way the string
         // indices run. CoreText has already done the bidi work; read it off.
         var forwards = 0, backwards = 0

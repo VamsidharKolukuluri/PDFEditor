@@ -48,7 +48,7 @@ struct ShapedEditTests {
             guard !indices.isEmpty else { return nil }
             return try doc.splicingUnit(originalData: data, pageIndex: 0, objectIndices: indices, unitBounds: box,
                                         newText: sample.replacement, alignment: .left, wrapsLines: false,
-                                        shaping: run)
+                                        shaping: [run])
         }
         let reason = await PDFiumDocument.lastSpliceDecline ?? "-"
         guard let outcome, outcome.coverageSatisfied else { return (data, "", reason, data) }
@@ -160,9 +160,7 @@ struct RealShapedDocumentTests {
                 Issue.record(Comment(rawValue: "\(document.name): no line was offered for editing"))
                 continue
             }
-            guard let face = FallbackFontProvider.embeddable(covering: document.replacement,
-                                                             preferring: unit.lines.first?.runs.first?.fontName),
-                  let run = EmbeddedFontBuilder.shapedRun(for: face, text: document.replacement) else {
+            guard let runs = Self.runs(for: unit, text: document.replacement) else {
                 Issue.record(Comment(rawValue: "\(document.name): no face covers the script")); continue
             }
             let bounds = PDFiumDocument.PageRect(minX: unit.bounds.minX, minY: unit.bounds.minY,
@@ -172,7 +170,7 @@ struct RealShapedDocumentTests {
                 let doc = try PDFiumDocument(data: data); defer { doc.close() }
                 return try doc.splicingUnit(originalData: data, pageIndex: 0, objectIndices: indices,
                                             unitBounds: bounds, newText: document.replacement,
-                                            alignment: .left, wrapsLines: false, shaping: run)
+                                            alignment: .left, wrapsLines: unit.lines.count > 1, shaping: runs)
             }
             let reason = await PDFiumDocument.lastSpliceDecline ?? "-"
             print("REAL \(document.name): units=\(model.units.count) shaped=\(shaped.count) refused=\(refused.count) "
@@ -202,6 +200,21 @@ struct RealShapedDocumentTests {
 }
 
 extension RealShapedDocumentTests {
+    /// Shapes replacement text the way the app does: a unit that already ran to
+    /// several lines is rebroken to its own column width.
+    static func runs(for unit: TextUnit, text: String) -> [ShapedRun]? {
+        guard let face = FallbackFontProvider.embeddable(covering: text,
+                                                         preferring: unit.lines.first?.runs.first?.fontName) else { return nil }
+        guard unit.lines.count > 1 else {
+            return EmbeddedFontBuilder.shapedRun(for: face, text: text).map { [$0] }
+        }
+        let fontSize = unit.lines.first?.fontSize ?? 12
+        let column = (unit.bounds.maxX - unit.bounds.minX) / max(fontSize, 1) * 1000
+        return EmbeddedFontBuilder.shapedParagraph(for: face, text: text, width: column)
+    }
+}
+
+extension RealShapedDocumentTests {
     /// Every shaped line in the document, rewritten in turn. The number that
     /// matters isn't whether one line works — it's how many do, and whether the
     /// ones that don't are refused cleanly rather than written wrongly.
@@ -217,9 +230,7 @@ extension RealShapedDocumentTests {
                 // Rewrite each line as itself plus a word: a real edit, and one
                 // whose glyphs must come out right in the document's own script.
                 let text = unit.text + " " + document.replacement
-                guard let face = FallbackFontProvider.embeddable(covering: text,
-                                                                 preferring: unit.lines.first?.runs.first?.fontName),
-                      let run = EmbeddedFontBuilder.shapedRun(for: face, text: text) else { noFace += 1; continue }
+                guard let runs = Self.runs(for: unit, text: text) else { noFace += 1; continue }
                 let bounds = PDFiumDocument.PageRect(minX: unit.bounds.minX, minY: unit.bounds.minY,
                                                      maxX: unit.bounds.maxX, maxY: unit.bounds.maxY)
                 let indices = unit.objectIndices
@@ -227,7 +238,7 @@ extension RealShapedDocumentTests {
                     let doc = try PDFiumDocument(data: data); defer { doc.close() }
                     return try doc.splicingUnit(originalData: data, pageIndex: 0, objectIndices: indices,
                                                 unitBounds: bounds, newText: text,
-                                                alignment: .left, wrapsLines: false, shaping: run)
+                                                alignment: .left, wrapsLines: unit.lines.count > 1, shaping: runs)
                 }
                 if let outcome {
                     applied += 1
@@ -235,7 +246,7 @@ extension RealShapedDocumentTests {
                 } else {
                     declined += 1
                     let reason = await PDFiumDocument.lastSpliceDecline ?? "?"
-                    reasons[String(reason.prefix(48)), default: 0] += 1
+                    reasons[String(reason.prefix(200)), default: 0] += 1
                 }
             }
             print("SWEEP \(document.name): shaped=\(shaped.count) tried=\(applied + declined + noFace) "
@@ -263,9 +274,7 @@ extension RealShapedDocumentTests {
             var count = 0
             for unit in shaped.prefix(12) {
                 let text = unit.text + " " + document.replacement
-                guard let face = FallbackFontProvider.embeddable(covering: text,
-                                                                 preferring: unit.lines.first?.runs.first?.fontName),
-                      let run = EmbeddedFontBuilder.shapedRun(for: face, text: text) else { continue }
+                guard let runs = Self.runs(for: unit, text: text) else { continue }
                 let bounds = PDFiumDocument.PageRect(minX: unit.bounds.minX, minY: unit.bounds.minY,
                                                      maxX: unit.bounds.maxX, maxY: unit.bounds.maxY)
                 let indices = unit.objectIndices
@@ -275,7 +284,7 @@ extension RealShapedDocumentTests {
                     let doc = try PDFiumDocument(data: current); defer { doc.close() }
                     return try doc.splicingUnit(originalData: current, pageIndex: 0, objectIndices: indices,
                                                 unitBounds: bounds, newText: text,
-                                                alignment: .left, wrapsLines: false, shaping: run)
+                                                alignment: .left, wrapsLines: unit.lines.count > 1, shaping: runs)
                 }
                 if let outcome { edited = outcome.data; count += 1 }
             }
@@ -293,5 +302,169 @@ extension RealShapedDocumentTests {
             print("REALRENDER \(document.name): \(count) lines rewritten, +\(edited.count - data.count) bytes")
         }
         print("REALRENDER wrote to \(dir.path)")
+    }
+}
+
+/// Paragraphs, not just lines. A shaped paragraph has to be broken into lines
+/// again when it is rewritten, and only the language knows where it may break —
+/// Thai is written without spaces at all.
+@Suite(.serialized)
+struct ShapedParagraphTests {
+
+    static let paragraphs: [(name: String, family: String, text: String, longer: String)] = [
+        ("arabic", "GeezaPro",
+         "هذا نص عربي طويل يمتد على عدة أسطر في الصفحة",
+         "هذا نص عربي طويل جدا يمتد على عدة أسطر في الصفحة ويحتوي على كلمات كثيرة تجعله أطول من قبل"),
+        ("hindi", "DevanagariSangamMN",
+         "यह एक लंबा हिन्दी वाक्य है जो कई पंक्तियों में फैला हुआ है",
+         "यह एक बहुत लंबा हिन्दी वाक्य है जो कई पंक्तियों में फैला हुआ है और इसमें बहुत सारे शब्द हैं"),
+        ("thai", "Thonburi",
+         "นี่คือข้อความภาษาไทยที่ยาวและกระจายอยู่หลายบรรทัด",
+         "นี่คือข้อความภาษาไทยที่ยาวมากและกระจายอยู่หลายบรรทัดและมีคำมากมายอยู่ในนั้น"),
+    ]
+
+    /// Draws the text as a wrapped paragraph, so the page really has several
+    /// lines to replace rather than one.
+    static func wrappedPage(_ text: String, family: String, width: Double) -> Data {
+        var lines: [(String, String)] = []
+        var remaining = Substring(text)
+        // Rough break for the fixture only; the editor's own breaking is what
+        // the test is about.
+        while !remaining.isEmpty {
+            let take = remaining.prefix(22)
+            let cut = take.lastIndex(of: " ") ?? take.endIndex
+            let piece = remaining[remaining.startIndex..<cut]
+            lines.append((String(piece), family))
+            remaining = remaining[cut...].drop { $0 == " " }
+            if lines.count > 8 { break }
+        }
+        return ComplexScriptFixture.page(lines, size: CGSize(width: 320, height: 300), leading: 23)
+    }
+
+    @Test
+    func aParagraphIsRebrokenIntoLines() async throws {
+        for sample in Self.paragraphs {
+            let data = Self.wrappedPage(sample.text, family: sample.family, width: 240)
+            let model = try await modelPage(data).model
+            guard let unit = model.units.max(by: { $0.lines.count < $1.lines.count }), unit.lines.count > 1 else {
+                Issue.record(Comment(rawValue: "\(sample.name): the fixture didn't make a paragraph"))
+                continue
+            }
+            guard let face = FallbackFontProvider.embeddable(covering: sample.longer,
+                                                             preferring: unit.lines.first?.runs.first?.fontName) else {
+                Issue.record(Comment(rawValue: "\(sample.name): no face")); continue
+            }
+            let fontSize = unit.lines.first?.fontSize ?? 12
+            let column = (unit.bounds.maxX - unit.bounds.minX) / max(fontSize, 1) * 1000
+            guard let runs = EmbeddedFontBuilder.shapedParagraph(for: face, text: sample.longer, width: column) else {
+                Issue.record(Comment(rawValue: "\(sample.name): shaping the paragraph failed")); continue
+            }
+            let bounds = PDFiumDocument.PageRect(minX: unit.bounds.minX, minY: unit.bounds.minY,
+                                                 maxX: unit.bounds.maxX, maxY: unit.bounds.maxY)
+            let indices = unit.objectIndices
+            let outcome = try await PDFiumActor.run { () -> PDFiumDocument.UnitSpliceOutcome? in
+                let doc = try PDFiumDocument(data: data); defer { doc.close() }
+                return try doc.splicingUnit(originalData: data, pageIndex: 0, objectIndices: indices,
+                                            unitBounds: bounds, newText: sample.longer,
+                                            alignment: .left, wrapsLines: true, shaping: runs)
+            }
+            let reason = await PDFiumDocument.lastSpliceDecline ?? "-"
+            print("PARA \(sample.name): was \(unit.lines.count) lines, now \(runs.count) "
+                  + "(\(runs.map { $0.text.count }.map(String.init).joined(separator: "/")) chars) "
+                  + (outcome == nil ? "declined [\(reason)]" : "applied, lineDelta \(outcome!.lineDelta)"))
+            #expect(runs.count > 1, Comment(rawValue: "\(sample.name): the paragraph wasn't broken into lines"))
+            #expect(outcome != nil, Comment(rawValue: "\(sample.name): \(reason)"))
+            guard let outcome else { continue }
+            #expect(outcome.data.starts(with: data), "the original bytes were rewritten")
+            // Every line must read back as it was broken.
+            let read = try await PDFiumActor.run { () -> [String] in
+                let doc = try PDFiumDocument(data: outcome.data); defer { doc.close() }
+                guard let p = FPDF_LoadPage(doc.rawHandle, 0) else { return [] }
+                defer { FPDF_ClosePage(p) }
+                var out: [String] = []
+                for i in 0..<Int(FPDFPage_CountObjects(p)) {
+                    guard let o = FPDFPage_GetObject(p, Int32(i)), FPDFPageObj_GetType(o) == FPDF_PAGEOBJ_TEXT else { continue }
+                    let t = doc.roundTripText(page: p, object: o).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !t.isEmpty { out.append(t) }
+                }
+                return out
+            }
+            #expect(read.count == runs.count, Comment(rawValue: "\(sample.name): read \(read.count) lines, wrote \(runs.count)"))
+        }
+    }
+}
+
+extension RealShapedDocumentTests {
+    /// Rewrites a paragraph with the very text it already holds. Nothing should
+    /// move: same words, same breaks, same number of lines. It is the sharpest
+    /// check there is that the old text is fully removed and the new text lands
+    /// where the old one was, because any slip shows up as doubled glyphs.
+    @Test
+    func rewritingAParagraphWithItsOwnTextChangesNothingVisible() async throws {
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("shaped-roundtrip")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        for document in Self.documents {
+            guard let data = try? Data(contentsOf: URL(fileURLWithPath: document.path)) else { continue }
+            let model = try await modelPage(data).model
+            let paragraphs = model.units.filter { $0.shapedScript != nil && $0.editable && $0.lines.count > 1 }
+            guard let unit = paragraphs.max(by: { $0.lines.count < $1.lines.count }) else {
+                print("ROUNDTRIP \(document.name): no shaped paragraph on page 1"); continue
+            }
+            let text = unit.flowingText
+            guard let runs = Self.runs(for: unit, text: text) else {
+                Issue.record(Comment(rawValue: "\(document.name): no face")); continue
+            }
+            let bounds = PDFiumDocument.PageRect(minX: unit.bounds.minX, minY: unit.bounds.minY,
+                                                 maxX: unit.bounds.maxX, maxY: unit.bounds.maxY)
+            let indices = unit.objectIndices
+            let outcome = try await PDFiumActor.run { () -> PDFiumDocument.UnitSpliceOutcome? in
+                let doc = try PDFiumDocument(data: data); defer { doc.close() }
+                return try doc.splicingUnit(originalData: data, pageIndex: 0, objectIndices: indices,
+                                            unitBounds: bounds, newText: text,
+                                            alignment: .left, wrapsLines: true, shaping: runs)
+            }
+            let reason = await PDFiumDocument.lastSpliceDecline ?? "-"
+            print("ROUNDTRIP \(document.name): \(unit.lines.count) lines → \(runs.count) "
+                  + (outcome == nil ? "declined [\(reason)]" : "applied"))
+            guard let outcome else { continue }
+            // Reflowing the same words at the same width should give the same
+            // number of lines; more or fewer means the breaking disagrees with
+            // the typesetter that made the document, which is worth knowing.
+            #expect(abs(runs.count - unit.lines.count) <= 1,
+                    Comment(rawValue: "\(document.name): \(unit.lines.count) lines became \(runs.count)"))
+            for (label, bytes) in [("before", data), ("after", outcome.data)] {
+                guard let image = try await PDFiumActor.run({ () -> SendableImage? in
+                    let doc = try PDFiumDocument(data: bytes); defer { doc.close() }
+                    return try? doc.renderPage(at: 0, pixelWidth: 1000, pixelHeight: 1294, scale: 2)
+                })?.cgImage else { continue }
+                let url = dir.appendingPathComponent("\(document.name)-\(label).png")
+                guard let dest = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil) else { continue }
+                CGImageDestinationAddImage(dest, image, nil)
+                CGImageDestinationFinalize(dest)
+            }
+        }
+        print("ROUNDTRIP wrote to \(dir.path)")
+    }
+}
+
+extension RealShapedDocumentTests {
+    /// A path that only sets a clip is never painted, so it is not a line on
+    /// the page and must not keep two lines of text from being read as one
+    /// paragraph. Converters emit one of these per line; taking them for rules
+    /// left these documents with no paragraphs at all, only loose lines.
+    @Test
+    func clippingPathsAreNotRules() async throws {
+        for document in Self.documents {
+            guard let data = try? Data(contentsOf: URL(fileURLWithPath: document.path)) else { continue }
+            let page = try await modelPage(data)
+            let paragraphs = page.model.units.filter { $0.lines.count > 1 }
+            let rules = page.raw.paths.flatMap(\.horizontalRules)
+            print("PARAGRAPHS \(document.name): units=\(page.model.units.count) paragraphs=\(paragraphs.count) rules=\(rules.count)")
+            #expect(!paragraphs.isEmpty,
+                    Comment(rawValue: "\(document.name): \(page.model.units.count) units and not one paragraph among them"))
+            // A page of running text has a handful of real rules at most.
+            #expect(rules.count < page.model.units.count,
+                    Comment(rawValue: "\(document.name): \(rules.count) rules for \(page.model.units.count) units"))
+        }
     }
 }

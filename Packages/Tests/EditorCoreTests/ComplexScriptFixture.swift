@@ -8,11 +8,12 @@ enum ComplexScriptFixture {
     static let hebrew = "שלום עולם"
     static let hindi = "नमस्ते दुनिया"
 
-    static func page(_ lines: [(String, String)], size: CGSize = CGSize(width: 400, height: 300)) -> Data {
-        withSerializedPDFContext { make(lines, size: size) }
+    static func page(_ lines: [(String, String)], size: CGSize = CGSize(width: 400, height: 300),
+                     leading: CGFloat = 40) -> Data {
+        withSerializedPDFContext { make(lines, size: size, leading: leading) }
     }
 
-    private static func make(_ lines: [(String, String)], size: CGSize) -> Data {
+    private static func make(_ lines: [(String, String)], size: CGSize, leading: CGFloat) -> Data {
         let out = NSMutableData()
         guard let consumer = CGDataConsumer(data: out) else { return Data() }
         var box = CGRect(origin: .zero, size: size)
@@ -27,7 +28,7 @@ enum ComplexScriptFixture {
             let line = CTLineCreateWithAttributedString(attributed)
             ctx.textPosition = CGPoint(x: 40, y: y)
             CTLineDraw(line, ctx)
-            y -= 40
+            y -= leading
         }
         ctx.endPDFPage()
         ctx.closePDF()

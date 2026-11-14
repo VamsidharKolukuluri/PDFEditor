@@ -669,11 +669,6 @@ final class PDFDocumentSession {
         // engine can't do this, so a refusal here is reported rather than
         // retried — writing unshaped letters would be worse than not editing.
         if let script = unit.shapedScript ?? scriptOfNewText {
-            // A shaped run is drawn on one baseline, so a paragraph would
-            // collapse onto a single line. Wrapping shaped text isn't modelled.
-            guard unit.lines.count == 1 else {
-                return .refused(String(localized: "\(script) text can only be edited one line at a time. The document wasn’t changed."))
-            }
             let fontName = unit.lines.first?.runs.first?.fontName
             let face: EmbeddableFont?
             if let family = style.family {
@@ -685,7 +680,17 @@ final class PDFDocumentSession {
             } else {
                 face = FallbackFontProvider.embeddable(covering: request.newText, preferring: fontName)
             }
-            guard let face, let run = EmbeddedFontBuilder.shapedRun(for: face, text: request.newText) else {
+            // A unit that already ran to several lines is rebroken to its own
+            // column width; a single line is left to grow, as a Latin one is.
+            let fontSize = unit.lines.first?.fontSize ?? 12
+            let column = (unit.bounds.maxX - unit.bounds.minX) / max(fontSize, 1) * 1000
+            let shapedLines: [ShapedRun]?
+            if unit.lines.count > 1 {
+                shapedLines = face.flatMap { EmbeddedFontBuilder.shapedParagraph(for: $0, text: request.newText, width: column) }
+            } else {
+                shapedLines = face.flatMap { EmbeddedFontBuilder.shapedRun(for: $0, text: request.newText) }.map { [$0] }
+            }
+            guard face != nil, let runs = shapedLines, !runs.isEmpty else {
                 return .coverageUnavailable
             }
             let bounds = PDFiumDocument.PageRect(minX: unit.bounds.minX, minY: unit.bounds.minY,
@@ -703,7 +708,7 @@ final class PDFDocumentSession {
                 defer { doc.close() }
                 return try doc.splicingUnit(originalData: data, pageIndex: request.pageIndex, objectIndices: indices,
                                             unitBounds: bounds, newText: request.newText, alignment: alignment,
-                                            wrapsLines: false, existingFonts: knownFonts, shaping: run)
+                                            wrapsLines: false, existingFonts: knownFonts, shaping: runs)
             }
             guard let spliced, spliced.coverageSatisfied else {
                 let reason = await PDFiumActor.run { PDFiumDocument.lastSpliceDecline ?? "?" }
@@ -717,7 +722,7 @@ final class PDFDocumentSession {
             // A reshaped line can come out wider than the slot it sits in, so it
             // gets the same warning a Latin one would.
             return .applied(spliced.data,
-                            notice: await notice(lineDelta: 0, writtenBounds: spliced.writtenBounds, request: request))
+                            notice: await notice(lineDelta: spliced.lineDelta, writtenBounds: spliced.writtenBounds, request: request))
         }
 
         // Unit planner.

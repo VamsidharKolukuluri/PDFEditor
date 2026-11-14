@@ -81,7 +81,20 @@ public struct HorizontalRule: Sendable {
     public var y: Double
     public var x0: Double
     public var x1: Double
-    public init(y: Double, x0: Double, x1: Double) { self.y = y; self.x0 = x0; self.x1 = x1 }
+    /// Height of the path this edge belongs to. A rule is a line and so is
+    /// thin; a tall value means this is the top or bottom of a box, which looks
+    /// nothing like a separator to a reader even though the geometry matches.
+    public var pathHeight: Double
+    /// Whether that path is stroked. A stroked rectangle's edges are drawn
+    /// lines; a filled box's edges are just where the fill stops.
+    public var stroked: Bool
+
+    public init(y: Double, x0: Double, x1: Double, pathHeight: Double = 0, stroked: Bool = true) {
+        self.y = y; self.x0 = x0; self.x1 = x1; self.pathHeight = pathHeight; self.stroked = stroked
+    }
+
+    /// Whether this is something a reader would take as a line between blocks.
+    public var looksLikeASeparator: Bool { stroked || pathHeight <= 1.5 }
 }
 
 public struct RawFormObject: Sendable {

@@ -169,7 +169,7 @@ extension PDFiumDocument {
                 let hasStroke = objHasStroke(obj)
                 let hasFill = objHasFill(obj)
                 let rules = horizontalRules(obj: obj, bounds: (Double(l), Double(bm), Double(rt), Double(tp)),
-                                            hasStroke: hasStroke)
+                                            hasStroke: hasStroke, hasFill: hasFill)
                 var width: Float = 0
                 FPDFPageObj_GetStrokeWidth(obj, &width)
                 var fr: UInt32 = 0, fg: UInt32 = 0, fb: UInt32 = 0, fa: UInt32 = 0
@@ -190,21 +190,40 @@ extension PDFiumDocument {
         return (images, paths, forms)
     }
 
+    /// What a path is actually painted with. The colours in the graphics state
+    /// say nothing about this on their own: a path used only to set a clip is
+    /// never painted, yet it carries whatever stroke and fill colour happened
+    /// to be current, and would otherwise be taken for a drawn shape.
     private func objHasStroke(_ obj: FPDF_PAGEOBJECT) -> Bool {
+        guard painted(obj).stroke else { return false }
         var r: UInt32 = 0, g: UInt32 = 0, b: UInt32 = 0, a: UInt32 = 0
         guard FPDFPageObj_GetStrokeColor(obj, &r, &g, &b, &a) != 0 else { return false }
         return a > 0
     }
 
     private func objHasFill(_ obj: FPDF_PAGEOBJECT) -> Bool {
+        guard painted(obj).fill else { return false }
         var r: UInt32 = 0, g: UInt32 = 0, b: UInt32 = 0, a: UInt32 = 0
         guard FPDFPageObj_GetFillColor(obj, &r, &g, &b, &a) != 0 else { return false }
         return a > 0
     }
 
+    /// The painting operator the path was drawn with. When PDFium can't say,
+    /// both are assumed, which is the older and more forgiving reading.
+    private func painted(_ obj: FPDF_PAGEOBJECT) -> (fill: Bool, stroke: Bool) {
+        var fillMode: Int32 = 0
+        var stroke: FPDF_BOOL = 0
+        guard FPDFPath_GetDrawMode(obj, &fillMode, &stroke) != 0 else { return (true, true) }
+        return (fillMode != FPDF_FILLMODE_NONE, stroke != 0)
+    }
+
     /// Extracts horizontal rules from a path: any near-horizontal line segment,
     /// transformed into page space by the object matrix.
-    private func horizontalRules(obj: FPDF_PAGEOBJECT, bounds: (Double, Double, Double, Double), hasStroke: Bool) -> [HorizontalRule] {
+    private func horizontalRules(obj: FPDF_PAGEOBJECT, bounds: (Double, Double, Double, Double),
+                                 hasStroke: Bool, hasFill: Bool) -> [HorizontalRule] {
+        // Nothing painted, nothing to see: a clip path is not a line on a page.
+        guard hasStroke || hasFill else { return [] }
+        let pathHeight = bounds.3 - bounds.1
         var matrix = FS_MATRIX()
         let hasMatrix = FPDFPageObj_GetMatrix(obj, &matrix) != 0
         func tx(_ x: Double, _ y: Double) -> (Double, Double) {
@@ -225,7 +244,8 @@ extension PDFiumDocument {
             let type = FPDFPathSegment_GetType(seg)
             if type == FPDF_SEGMENT_LINETO, let p0 = prev, abs(p0.1 - pt.1) < yTol {
                 rules.append(HorizontalRule(y: (p0.1 + pt.1) / 2,
-                                            x0: min(p0.0, pt.0), x1: max(p0.0, pt.0)))
+                                            x0: min(p0.0, pt.0), x1: max(p0.0, pt.0),
+                                            pathHeight: pathHeight, stroked: hasStroke))
             }
             prev = pt
         }
@@ -236,10 +256,10 @@ extension PDFiumDocument {
         if rules.isEmpty && hasStroke {
             let height = t - b
             if height < yTol {
-                rules.append(HorizontalRule(y: (t + b) / 2, x0: l, x1: r))
+                rules.append(HorizontalRule(y: (t + b) / 2, x0: l, x1: r, pathHeight: height, stroked: hasStroke))
             } else {
-                rules.append(HorizontalRule(y: t, x0: l, x1: r))
-                rules.append(HorizontalRule(y: b, x0: l, x1: r))
+                rules.append(HorizontalRule(y: t, x0: l, x1: r, pathHeight: height, stroked: hasStroke))
+                rules.append(HorizontalRule(y: b, x0: l, x1: r, pathHeight: height, stroked: hasStroke))
             }
         }
         return rules

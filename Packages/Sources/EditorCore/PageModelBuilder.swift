@@ -290,17 +290,11 @@ public enum PageModelBuilder {
             }
             // Right-to-left and Indic text is reordered and shaped between the
             // characters and the glyphs on the page, so it is edited through a
-            // shaper: the whole line is reshaped and redrawn, never patched.
-            // Wrapping it across lines is not modelled, so paragraphs stay out.
+            // shaper: the text is reshaped and redrawn, never patched. A
+            // paragraph is rebroken into lines by CoreText, which knows where
+            // each language allows a break.
             var shapedScript: String? = nil
-            if editable, let script = complexScript(in: lines) {
-                if lines.count == 1 {
-                    shapedScript = script
-                } else {
-                    editable = false
-                    reason = "\(script) paragraphs can’t be edited yet, only single lines."
-                }
-            }
+            if editable, let script = complexScript(in: lines) { shapedScript = script }
 
             // A character the engine couldn't attribute to an object comes back
             // as -1; it is not an object anyone can edit, so it never counts.
@@ -341,10 +335,12 @@ public enum PageModelBuilder {
         let rightOK = abs(last.bounds.maxX - s.bounds.maxX) <= 0.5 * size
         guard leftOK || centerOK || rightOK else { return false }
 
-        // No horizontal rule between them overlapping S horizontally.
+        // No horizontal rule between them overlapping S horizontally. Only
+        // something a reader would see as a line counts: a page can be full of
+        // box edges that happen to be horizontal and separate nothing.
         let yLow = min(last.baselineY, s.baselineY)
         let yHigh = max(last.baselineY, s.baselineY)
-        for rule in rules where rule.y > yLow && rule.y < yHigh {
+        for rule in rules where rule.y > yLow && rule.y < yHigh && rule.looksLikeASeparator {
             if rule.x1 >= s.bounds.minX && rule.x0 <= s.bounds.maxX { return false }
         }
         return true

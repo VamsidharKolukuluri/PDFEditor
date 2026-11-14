@@ -24,7 +24,7 @@ enum ShapedText {
     /// for alignment, `trailing` one appended afterwards so a following showing
     /// operator still starts where it used to.
     static func fragment(_ run: ShapedRun, resourceName: String, fontSize: Double,
-                         shift: Double = 0, trailing: Double = 0, text: String) -> Fragment {
+                         shift: Double = 0, trailing: Double = 0) -> Fragment {
         var body = "["
         if abs(shift) > 1e-6 { body += Serializer.formatReal(-shift) + " " }
         // Walk the glyphs left to right, keeping a pen in 1/1000 em. The pen
@@ -57,7 +57,7 @@ enum ShapedText {
         // runs don't: readers already reverse those back to logical order, and
         // a span here would be reversed a second time.
         if run.reordered && !run.rightToLeft {
-            operators = "/Span <</ActualText <\(utf16BE(text))>>> BDC " + operators + " EMC"
+            operators = "/Span <</ActualText <\(utf16BE(run.text))>>> BDC " + operators + " EMC"
         }
         return Fragment(operators: operators, advance: pen + shift + trailing)
     }

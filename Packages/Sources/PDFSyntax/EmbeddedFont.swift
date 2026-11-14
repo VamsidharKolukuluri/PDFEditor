@@ -86,6 +86,8 @@ public struct ShapedRun: Sendable, Equatable {
     public var reordered: Bool
     /// Whether the run reads right to left.
     public var rightToLeft: Bool
+    /// The text the run says, in the order it was typed.
+    public var text: String
 
     /// Where the pen ends after drawing the run, in 1/1000 em. This is the
     /// width that matters to a PDF: glyphs advance by the rounded widths in the
@@ -97,9 +99,9 @@ public struct ShapedRun: Sendable, Equatable {
     }
 
     public init(package: EmbeddedFontPackage, glyphs: [ShapedGlyph], width: Double,
-                reordered: Bool, rightToLeft: Bool) {
+                reordered: Bool, rightToLeft: Bool, text: String) {
         self.package = package; self.glyphs = glyphs; self.width = width
-        self.reordered = reordered; self.rightToLeft = rightToLeft
+        self.reordered = reordered; self.rightToLeft = rightToLeft; self.text = text
     }
 }
 

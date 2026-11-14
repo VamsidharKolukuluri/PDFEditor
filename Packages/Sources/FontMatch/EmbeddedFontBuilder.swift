@@ -64,7 +64,38 @@ public enum EmbeddedFontBuilder {
             }
             guard let package = assemble(face: face, font: font, glyphs: used, unicode: unicode) else { return nil }
             return ShapedRun(package: package, glyphs: shaping.glyphs, width: shaping.width,
-                             reordered: shaping.reordered, rightToLeft: shaping.rightToLeft)
+                             reordered: shaping.reordered, rightToLeft: shaping.rightToLeft, text: text)
+        }
+    }
+
+    /// Shapes `text` as a paragraph wrapped to `width` (in 1/1000 em) and
+    /// builds one font subset covering every line. Returns the lines in reading
+    /// order, each ready to be drawn on its own baseline.
+    public static func shapedParagraph(for face: EmbeddableFont, text: String, width: Double) -> [ShapedRun]? {
+        return CoreTextLock.withLock {
+            let font = CTFontCreateWithName(face.postScriptName as CFString, 1000, nil)
+            guard let broken = TextShaper.shapeParagraph(text, font: font, width: width) else { return nil }
+            guard broken.allSatisfy({ $0.shaping.complete && !$0.shaping.glyphs.contains { g in g.glyph == 0 } }) else { return nil }
+
+            var unicode: [UInt16: [UInt32]] = [:]
+            var used: [UInt16] = []
+            for line in broken {
+                for glyph in line.shaping.glyphs {
+                    used.append(glyph.glyph)
+                    if !glyph.characters.isEmpty && unicode[glyph.glyph] == nil { unicode[glyph.glyph] = glyph.characters }
+                }
+            }
+            guard !used.isEmpty else { return nil }
+            for scalar in commonText.unicodeScalars {
+                guard unicode.values.allSatisfy({ !$0.contains(scalar.value) }) else { continue }
+                guard let extra = glyphs(for: String(Character(scalar)), font: font), let gid = extra.first else { continue }
+                if unicode[gid] == nil { unicode[gid] = [scalar.value]; used.append(gid) }
+            }
+            guard let package = assemble(face: face, font: font, glyphs: used, unicode: unicode) else { return nil }
+            return broken.map { line in
+                ShapedRun(package: package, glyphs: line.shaping.glyphs, width: line.shaping.width,
+                          reordered: line.shaping.reordered, rightToLeft: line.shaping.rightToLeft, text: line.text)
+            }
         }
     }
 

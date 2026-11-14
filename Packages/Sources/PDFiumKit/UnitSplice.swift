@@ -35,7 +35,7 @@ extension PDFiumDocument {
                              sizeScale: Double = 1, color: RawColor? = nil, rewriteAll: Bool = false,
                              transform: Matrix? = nil, existingFonts: [EmbeddedFontRecord] = [],
                              duplicate: Bool = false,
-                             shaping: ShapedRun? = nil) throws -> UnitSpliceOutcome? {
+                             shaping: [ShapedRun] = []) throws -> UnitSpliceOutcome? {
         // A page-space transform (move/resize of the whole unit) rewrites every
         // line; only uniform, unrotated scaling is drawn here.
         if let t = transform, abs(t.b) > 1e-9 || abs(t.c) > 1e-9 || abs(t.a - t.d) > 1e-6 || t.a <= 0 { return nil }
@@ -88,7 +88,7 @@ extension PDFiumDocument {
         // join, change form and move about. The whole unit is replaced by one
         // run of positioned glyphs instead, drawn in its own text block so
         // nothing depends on where the old pen ended up.
-        if let shaping {
+        if !shaping.isEmpty {
             return try spliceShapedUnit(shaping, pageIndex: pageIndex, newText: newText, unitBounds: unitBounds,
                                         alignment: alignment, file: file, pdfPage: pdfPage, page: page, bytes: bytes,
                                         operations: operations, walker: walker, spans: spans, fonts: fonts,
@@ -449,7 +449,7 @@ extension PDFiumDocument {
     /// drawn by a self-contained text block positioned from the unit's own
     /// bounds. Right-to-left runs are anchored to the right edge, which is where
     /// their reader's eye starts.
-    func spliceShapedUnit(_ shaping: ShapedRun, pageIndex: Int, newText: String, unitBounds: PageRect, alignment: UnitAlignment,
+    func spliceShapedUnit(_ lines: [ShapedRun], pageIndex: Int, newText: String, unitBounds: PageRect, alignment: UnitAlignment,
                           file: PDFFile, pdfPage: PDFFile.Page, page: FPDF_PAGE, bytes: [UInt8],
                           operations: [ContentOperation], walker: ContentWalker,
                           spans: [(ref: ObjectRef, range: Range<Int>, data: Data)],
@@ -457,23 +457,23 @@ extension PDFiumDocument {
                           targetByID: [Int: (index: Int, object: FPDF_PAGEOBJECT, showing: TextShowing, codeWidth: Int)],
                           existingFonts: [EmbeddedFontRecord]) throws -> UnitSpliceOutcome? {
         let removed = targetByID.values.sorted { $0.index < $1.index }
-        guard let first = removed.first else { return decline() }
-        // The whole of every operator being replaced has to belong to this line.
-        // A producer can put two lines' worth of text in one showing operator,
-        // and removing that would take away a line nobody asked to edit — and
-        // then redraw it, overprinted, on this one's baseline.
+        guard let first = removed.first, let package = lines.first?.package else { return decline() }
+        // Every operator being replaced has to sit on one baseline of its own.
+        // A producer can put two lines' worth of text in a single showing
+        // operator, and removing that would take away a line nobody asked to
+        // edit — and then redraw it, overprinted, somewhere else.
         if let textPage = FPDFText_LoadPage(page) {
             defer { FPDFText_ClosePage(textPage) }
             let band = max(1.0, 0.4 * (first.showing.fontSize * first.showing.matrix.xScale))
-            let baselineY = first.showing.matrix.f
-            let ids = Set(removed.map { ptrID($0.object) })
+            var expected: [Int: Double] = [:]
+            for t in removed { expected[ptrID(t.object)] = t.showing.matrix.f }
             for i in 0..<Int(FPDFText_CountChars(textPage)) {
                 let i32 = Int32(i)
                 guard FPDFText_IsGenerated(textPage, i32) == 0, let obj = FPDFText_GetTextObject(textPage, i32),
-                      ids.contains(ptrID(obj)) else { continue }
+                      let want = expected[ptrID(obj)] else { continue }
                 var x: Double = 0, y: Double = 0
                 FPDFText_GetCharOrigin(textPage, i32, &x, &y)
-                if abs(y - baselineY) > band {
+                if abs(y - want) > band {
                     return declining("the text to replace shares an operator with another line")
                 }
             }
@@ -516,35 +516,39 @@ extension PDFiumDocument {
         // 2. The font: reuse one this editor already wrote if its subset has
         //    every glyph, otherwise embed the subset the shaper asked for.
         var update = try IncrementalUpdate(file: file)
-        let needed = Set(shaping.package.widths.keys)
+        let needed = Set(package.widths.keys)
         let resourceName: String
         var fontRecords: [EmbeddedFontRecord] = []
         if let existing = existingFonts.first(where: {
-            $0.postScriptName == shaping.package.postScriptName && needed.isSubset(of: $0.glyphs) && fonts[$0.resourceName] != nil
+            $0.postScriptName == package.postScriptName && needed.isSubset(of: $0.glyphs) && fonts[$0.resourceName] != nil
         }) {
             resourceName = existing.resourceName
             fontRecords.append(existing)
         } else {
-            let ref = PDFFontWriter.addFont(shaping.package, to: &update, tag: PDFFontWriter.subsetTag(for: shaping.package.program))
+            let ref = PDFFontWriter.addFont(package, to: &update, tag: PDFFontWriter.subsetTag(for: package.program))
             let names = addResources(fonts: [ref], xobjects: [], extGStates: [], page: pdfPage, file: file, update: &update)
             guard let name = names.fonts.first else { return declining("no room for the font resource") }
             resourceName = name
-            fontRecords.append(EmbeddedFontRecord(postScriptName: shaping.package.postScriptName,
+            fontRecords.append(EmbeddedFontRecord(postScriptName: package.postScriptName,
                                                   resourceName: name, glyphs: needed))
         }
 
         // 3. Where to draw. Undoing the CTM puts the block in page space, so the
-        //    unit's own bounds give the anchor directly.
+        //    unit's own bounds give the anchors directly.
         guard let inverse = first.showing.ctm.inverted else { return declining("the text block's matrix can't be undone") }
         let size = first.showing.fontSize * first.showing.matrix.xScale
         guard size > 0 else { return declining("the original text has no size") }
-        let baseline = first.showing.matrix.f
-        let width = shaping.penAdvance / 1000 * size
-        let anchor: Double = switch (shaping.rightToLeft, alignment) {
-        case (true, _), (_, .right): unitBounds.maxX - width      // reads from the right edge
-        case (_, .center): (unitBounds.minX + unitBounds.maxX - width) / 2
-        default: unitBounds.minX
-        }
+
+        // The paragraph keeps the rhythm it already had: its topmost baseline
+        // and the spacing between the ones below. A one-line unit has no
+        // spacing to copy, so the font's own line height stands in.
+        let oldBaselines = Array(Set(removed.map { ($0.showing.matrix.f * 100).rounded() / 100 })).sorted(by: >)
+        let firstBaseline = oldBaselines.first ?? first.showing.matrix.f
+        let pitch: Double = {
+            guard oldBaselines.count > 1 else { return size * 1.2 }
+            let gaps = zip(oldBaselines, oldBaselines.dropFirst()).map { $0 - $1 }.sorted()
+            return gaps[gaps.count / 2]
+        }()
 
         var block = "\nq "
         if !first.showing.ctm.isIdentity { block += "\(inverse.pdfOperands) cm " }
@@ -554,9 +558,20 @@ extension PDFiumDocument {
         for opIndex in first.showing.fillColorOperations {
             block += String(decoding: bytes[operations[opIndex].range], as: UTF8.self) + " "
         }
-        block += "1 0 0 1 \(Serializer.formatReal(anchor)) \(Serializer.formatReal(baseline)) Tm "
-        block += ShapedText.fragment(shaping, resourceName: resourceName, fontSize: size, text: newText).operators
-        block += " ET Q\n"
+        var drawn: [PageRect] = []
+        for (index, line) in lines.enumerated() {
+            let lineWidth = line.penAdvance / 1000 * size
+            let anchor: Double = switch (line.rightToLeft, alignment) {
+            case (true, _), (_, .right): unitBounds.maxX - lineWidth    // reads from the right edge
+            case (_, .center): (unitBounds.minX + unitBounds.maxX - lineWidth) / 2
+            default: unitBounds.minX
+            }
+            let baseline = firstBaseline - pitch * Double(index)
+            block += "1 0 0 1 \(Serializer.formatReal(anchor)) \(Serializer.formatReal(baseline)) Tm "
+            block += ShapedText.fragment(line, resourceName: resourceName, fontSize: size).operators + " "
+            drawn.append(PageRect(minX: anchor, minY: baseline, maxX: anchor + lineWidth, maxY: baseline + size))
+        }
+        block += "ET Q\n"
 
         let insertAt = operations[first.showing.endTextIndex].range.upperBound
         edits.append((insertAt..<insertAt, block))
@@ -585,10 +600,15 @@ extension PDFiumDocument {
         Self.lastRefusedAttempt = updated
         #endif
         guard try verifyShapedUnit(updated: updated, pageIndex: pageIndex, originalPage: page,
-                                   removedObjects: Set(removed.map { ptrID($0.object) }), newText: newText) else { return nil }
-        let written = PageRect(minX: anchor, minY: baseline, maxX: anchor + width, maxY: baseline + size)
+                                   removedObjects: Set(removed.map { ptrID($0.object) }),
+                                   lines: lines.map(\.text)) else { return nil }
+        let written = PageRect(minX: drawn.map(\.minX).min() ?? unitBounds.minX,
+                               minY: drawn.map(\.minY).min() ?? unitBounds.minY,
+                               maxX: drawn.map(\.maxX).max() ?? unitBounds.maxX,
+                               maxY: drawn.map(\.maxY).max() ?? unitBounds.maxY)
         return UnitSpliceOutcome(data: updated, coverageSatisfied: true, uncoveredFontNames: [],
-                                 lineDelta: 0, writtenBounds: written, isNoOp: false, fonts: fontRecords)
+                                 lineDelta: lines.count - max(1, oldBaselines.count),
+                                 writtenBounds: written, isNoOp: false, fonts: fontRecords)
     }
 
     /// Checks a shaped edit: nothing else on the page moved, and the new text
@@ -596,19 +616,19 @@ extension PDFiumDocument {
     /// than sorting loose glyphs by position is the only honest check here —
     /// in these scripts the glyphs are deliberately not in the typed order.
     private func verifyShapedUnit(updated: Data, pageIndex: Int, originalPage: FPDF_PAGE,
-                                  removedObjects: Set<Int>, newText: String) throws -> Bool {
+                                  removedObjects: Set<Int>, lines: [String]) throws -> Bool {
         struct G: Hashable { let code: UInt32; let x: Int; let y: Int }
-        func chars(_ page: FPDF_PAGE, excluding: Set<Int>) -> [(key: G, object: FPDF_PAGEOBJECT)] {
+        func chars(_ page: FPDF_PAGE, excluding: Set<Int>) -> [(key: G, object: FPDF_PAGEOBJECT, y: Double)] {
             guard let textPage = FPDFText_LoadPage(page) else { return [] }
             defer { FPDFText_ClosePage(textPage) }
-            var out: [(G, FPDF_PAGEOBJECT)] = []
+            var out: [(G, FPDF_PAGEOBJECT, Double)] = []
             for i in 0..<Int(FPDFText_CountChars(textPage)) {
                 let i32 = Int32(i)
                 guard FPDFText_IsGenerated(textPage, i32) == 0, let obj = FPDFText_GetTextObject(textPage, i32),
                       !excluding.contains(ptrID(obj)) else { continue }
                 var x: Double = 0, y: Double = 0
                 FPDFText_GetCharOrigin(textPage, i32, &x, &y)
-                out.append((G(code: FPDFText_GetUnicode(textPage, i32), x: Int((x * 50).rounded()), y: Int((y * 50).rounded())), obj))
+                out.append((G(code: FPDFText_GetUnicode(textPage, i32), x: Int((x * 50).rounded()), y: Int((y * 50).rounded())), obj, y))
             }
             return out
         }
@@ -621,7 +641,7 @@ extension PDFiumDocument {
         var after = chars(page, excluding: [])
         var pool = Dictionary(grouping: after.indices, by: { after[$0].key })
         var consumed = Set<Int>()
-        for (g, _) in kept {
+        for (g, _, _) in kept {
             guard var list = pool[g], let idx = list.popLast() else {
                 Self.lastSpliceDecline = "verify: a glyph elsewhere on the page moved or changed"
                 return false
@@ -634,25 +654,52 @@ extension PDFiumDocument {
             Self.lastSpliceDecline = "verify: the new text didn't reach the page"
             return false
         }
-        let objects = fresh.reduce(into: [FPDF_PAGEOBJECT]()) { list, i in
-            if !list.contains(where: { $0 == after[i].object }) { list.append(after[i].object) }
+        // The new text is one showing operator per line, so read it back a
+        // baseline at a time and compare line for line.
+        // Group what is new by the baseline it sits on rather than by which
+        // object it landed in: one line is normally one operator, but a stray
+        // pairing elsewhere on the page shouldn't be read as an extra line.
+        var rows: [(y: Double, objects: [FPDF_PAGEOBJECT])] = []
+        for i in fresh {
+            let y = after[i].y
+            if let at = rows.firstIndex(where: { abs($0.y - y) < 1.5 }) {
+                if !rows[at].objects.contains(where: { $0 == after[i].object }) { rows[at].objects.append(after[i].object) }
+            } else {
+                rows.append((y, [after[i].object]))
+            }
         }
-        guard objects.count == 1, let object = objects.first else {
-            Self.lastSpliceDecline = "verify: the new text landed in \(objects.count) objects, not one"
+        let ordered = rows.sorted { $0.y > $1.y }
+        guard ordered.count == lines.count else {
+            Self.lastSpliceDecline = "verify: the new text landed on \(ordered.count) lines, not \(lines.count)"
             return false
         }
-        let read = reloaded.roundTripText(page: page, object: object).trimmingCharacters(in: .whitespacesAndNewlines)
-        if read == newText.trimmingCharacters(in: .whitespacesAndNewlines) { return true }
+        for (entry, expected) in zip(ordered, lines) {
+            let read = entry.objects
+                .map { reloaded.roundTripText(page: page, object: $0) }
+                .joined()
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let want = expected.trimmingCharacters(in: .whitespacesAndNewlines)
+            // Spacing is not stored in a PDF, it is inferred from the gaps
+            // between glyphs, so where a reader puts a space is its own
+            // business and no basis for refusing an edit.
+            if Self.withoutSpacing(read) == Self.withoutSpacing(want) { continue }
+            // A line that mixes directions — an Arabic sentence quoting a
+            // product name in Latin — has no single order that both a writer
+            // and a reader agree on: the file stores glyphs left to right,
+            // every reader puts them back by its own reckoning, and the
+            // answers differ at the seams. What can still be insisted on is
+            // that nothing was lost, gained or swapped, so for these the
+            // characters are compared as a set.
+            if Self.mixesDirections(want), Self.sameCharacters(read, want) { continue }
+            Self.lastSpliceDecline = "verify: reads back as “\(read)”, not “\(want)”"
+            return false
+        }
+        return true
+    }
 
-        // A line that mixes directions — an Arabic sentence quoting a product
-        // name in Latin — has no single order that both a writer and a reader
-        // agree on: the file stores glyphs left to right, every reader puts
-        // them back by its own reckoning, and the answers differ at the seams.
-        // What can still be insisted on is that nothing was lost, gained or
-        // swapped, so for these the characters are compared as a set.
-        if Self.mixesDirections(newText), Self.sameCharacters(read, newText) { return true }
-        Self.lastSpliceDecline = "verify: reads back as “\(read)”, not “\(newText)”"
-        return false
+    /// A string with every kind of space taken out.
+    static func withoutSpacing(_ text: String) -> String {
+        String(text.unicodeScalars.filter { !CharacterSet.whitespacesAndNewlines.contains($0) })
     }
 
     /// Whether a string contains both right-to-left and left-to-right letters.
@@ -669,15 +716,25 @@ extension PDFiumDocument {
         return false
     }
 
+    /// Brackets and quotes that come in a left and a right form. Which one is
+    /// drawn in right-to-left text is a matter of rendering — a reader mirrors
+    /// them — so the pair is counted as one character when comparing content.
+    private static let mirrored: [UInt32: UInt32] = [
+        0x29: 0x28, 0x5D: 0x5B, 0x7D: 0x7B, 0x3E: 0x3C,        // ) ] } >
+        0xBB: 0xAB, 0x203A: 0x2039,                            // » ›
+        0x2019: 0x2018, 0x201D: 0x201C,                        // ’ ”
+    ]
+
     /// Whether two strings are made of the same characters, ignoring the order,
-    /// any spacing, and the invisible marks readers insert to record direction.
+    /// any spacing, the invisible marks readers insert to record direction, and
+    /// which way round a bracket faces.
     static func sameCharacters(_ a: String, _ b: String) -> Bool {
         func bag(_ s: String) -> [UInt32: Int] {
             var counts: [UInt32: Int] = [:]
             for scalar in s.unicodeScalars {
                 switch scalar.value {
                 case 0x20, 0x0A, 0x0D, 0x09, 0x200E, 0x200F, 0x202A...0x202E, 0x2066...0x2069, 0x00A0: continue
-                default: counts[scalar.value, default: 0] += 1
+                default: counts[mirrored[scalar.value] ?? scalar.value, default: 0] += 1
                 }
             }
             return counts
