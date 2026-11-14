@@ -45,9 +45,12 @@ says why.
 
 ## Try it
 
-**Requirements:** a Mac on macOS 14 or later (Apple silicon or Intel), and Xcode
-26 or later to build. The PDFium library is included in the repository, so a
-clone builds without any download step.
+**Requirements:** a Mac on macOS 14 or later (Apple silicon or Intel; the Intel
+build has been run under Rosetta), and Xcode 26 or later to build. The PDFium
+library is included in the repository, so a clone builds without any download
+step. Xcode is a large download from the Mac App Store; if you don't have it
+and don't want it, ask for a build instead — a signed, downloadable app is on
+the list and needs a Developer ID, not a code change.
 
 ```sh
 git clone https://github.com/VamsidharKolukuluri/PDFEditor.git
