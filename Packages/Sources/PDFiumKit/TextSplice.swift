@@ -36,13 +36,13 @@ extension PDFiumDocument {
                                    existingFonts: [EmbeddedFontRecord] = []) throws -> SpliceOutcome? {
         let file = try PDFFile(data: originalData, password: openPassword)
         let pages = try file.pages()
-        guard pageIndex < pages.count else { return nil }
+        guard pageIndex < pages.count else { return declineText("no such page") }
         let pdfPage = pages[pageIndex]
 
         // Concatenate the content streams (PDFium does the same) remembering where
         // each one lands so an edit can be written back to its own stream.
         let streams = try file.contentStreams(of: pdfPage)
-        guard !streams.isEmpty else { return nil }
+        guard !streams.isEmpty else { return declineText("the page has no content stream") }
         var bytes: [UInt8] = []
         var spans: [(ref: ObjectRef, range: Range<Int>, data: Data)] = []
         for s in streams {
@@ -59,29 +59,29 @@ extension PDFiumDocument {
         let walker = ContentWalker(operations: operations,
                                    xobjectKind: { file.resolve(xobjects[$0] ?? .null)["Subtype"]?.nameValue },
                                    hasShading: { shadings[$0] != nil })
-        guard walker.problems.isEmpty else { return nil }
+        guard walker.problems.isEmpty else { return declineText("content stream uses operators the splicer doesn't model: \(walker.problems.prefix(2).joined(separator: ", "))") }
 
         guard let page = FPDF_LoadPage(rawHandle, Int32(pageIndex)) else { throw PDFiumError.pageLoadFailed }
         defer { FPDF_ClosePage(page) }
-        guard objectsMatchPDFium(walker.objects, page: page) else { return nil }
+        guard objectsMatchPDFium(walker.objects, page: page) else { return declineText("the page model doesn't agree with PDFium's object list") }
         guard objectIndex >= 0, objectIndex < walker.objects.count, let showing = walker.objects[objectIndex].text,
               let target = FPDFPage_GetObject(page, Int32(objectIndex)), let font = FPDFTextObj_GetFont(target) else {
-            return nil
+            return declineText("object \(objectIndex) isn't a text object with a font")
         }
         let op = operations[walker.objects[objectIndex].operationIndex]
         guard ["Tj", "TJ", "'", "\""].contains(op.name), showing.renderMode < 4, // no clipping modes
               abs(showing.matrix.b) < 1e-6, abs(showing.matrix.c) < 1e-6,          // no rotation/skew
               showing.matrix.xScale > 0, showing.fontSize > 0,
               let span = spans.first(where: { $0.range.contains(op.range.lowerBound) && $0.range.contains(op.range.upperBound - 1) })
-        else { return nil }
+        else { return declineText("the text is rotated, skewed, clipped, or its operator straddles two streams") }
 
         // How many bytes make one character code in this font.
         let fonts = file.resolve(pdfPage.resources["Font"] ?? .null).dictValue ?? [:]
-        guard let codeWidth = codeWidth(fontDict: file.resolve(fonts[showing.fontResource] ?? .null), file: file) else { return nil }
+        guard let codeWidth = codeWidth(fontDict: file.resolve(fonts[showing.fontResource] ?? .null), file: file) else { return declineText("the font's encoding isn't one the splicer can write (\(showing.fontResource))") }
 
         // Learn code ↔ unicode from every showing of this font on the page.
         let encoding = learnEncoding(page: page, font: font, objects: walker.objects, operations: operations, codeWidth: codeWidth)
-        guard !encoding.isEmpty else { return nil }
+        guard !encoding.isEmpty else { return declineText("couldn't learn the font's code-to-character mapping from the page") }
         var newCodes: [UInt8] = []
         var useEmbedding = preferEmbedding && embedding != nil
         if !useEmbedding {
@@ -116,7 +116,7 @@ extension PDFiumDocument {
         // from a scratch layout; Tc/Tw are added analytically.
         guard let oldAdvance = actualAdvance(of: target, page: page, showing: showing, codeWidth: codeWidth),
               let newAdvance = embeddedAdvance ?? measureAdvance(newText, font: font, page: page, showing: showing, codeWidth: codeWidth)
-        else { return nil }
+        else { return declineText("couldn't measure the old or new text's advance") }
 
         // Shift for centre/right alignment (text-space units before Tm).
         let shift: Double = switch alignment {
@@ -141,7 +141,7 @@ extension PDFiumDocument {
                 fontRecords.append(existing)
             } else {
                 let fontRef = PDFFontWriter.addFont(embedding, to: &update, tag: PDFFontWriter.subsetTag(for: embedding.program))
-                guard let name = addFontResource(fontRef, page: pdfPage, file: file, update: &update) else { return nil }
+                guard let name = addFontResource(fontRef, page: pdfPage, file: file, update: &update) else { return declineText("couldn't add a font resource to the page") }
                 resourceName = name
                 fontRecords.append(EmbeddedFontRecord(postScriptName: embedding.postScriptName, resourceName: name, glyphs: needed))
             }
@@ -181,6 +181,13 @@ extension PDFiumDocument {
         guard try verify(updated: updated, pageIndex: pageIndex, objectIndex: objectIndex, newText: newText,
                          originalPage: page) else { return nil }
         return SpliceOutcome(data: updated, coverageSatisfied: true, usedEmbedding: useEmbedding, fonts: fontRecords)
+    }
+
+    /// Declines with a reason a person reading the log can act on. The verify
+    /// step records its own, more specific reasons.
+    private func declineText(_ reason: String) -> SpliceOutcome? {
+        Self.lastSpliceDecline = reason
+        return nil
     }
 
     // MARK: - Pieces
