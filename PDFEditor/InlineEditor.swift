@@ -330,6 +330,8 @@ final class InlineEditController: NSObject, NSTextViewDelegate {
     private let backdrop = NSView()
     private let outline = NSView()
     private let textView = EditorTextView(usingTextLayoutManager: true)
+    /// Undo for typing inside the editor; see `undoManager(for:)`.
+    private let typingUndoManager = UndoManager()
     private var hud: EditorHUD?
     private var hudIsBelow = false
     private var fontPopover: NSPopover?
@@ -789,6 +791,17 @@ final class InlineEditController: NSObject, NSTextViewDelegate {
 
     // MARK: NSTextViewDelegate
 
+    /// Typing gets its own undo manager, never the document's. An NSTextView
+    /// with undo enabled otherwise registers its typing with the window's undo
+    /// manager, which does not retain its targets; once this editor is torn
+    /// down after Apply, a later ⌘Z would invoke a text view that no longer
+    /// exists. That was a crash seen in roughly one scripted session in ten.
+    /// ⌘Z while the editor is open undoes typing; ⌘Z after Apply undoes the
+    /// edit as a whole, which is what the document's undo stack holds.
+    func undoManager(for view: NSTextView) -> UndoManager? {
+        typingUndoManager
+    }
+
     func textDidChange(_ notification: Notification) {
         layoutText()
         updateBadge()
@@ -875,6 +888,14 @@ final class InlineEditController: NSObject, NSTextViewDelegate {
         isFinished = true
         fontPopover?.close()
         fontPopover = nil
+        // Nothing registered for typing may outlive the text view. The private
+        // manager is dropped whole; the window's is swept too, in case anything
+        // reached it by another route, since it would not retain the target.
+        typingUndoManager.removeAllActions()
+        if let shared = textView.window?.undoManager {
+            shared.removeAllActions(withTarget: textView)
+            if let storage = textView.textStorage { shared.removeAllActions(withTarget: storage) }
+        }
         let views: [NSView?] = [textView, outline, backdrop, hud]
         for view in views.compactMap({ $0 }) { view.removeFromSuperview() }
         hud = nil
