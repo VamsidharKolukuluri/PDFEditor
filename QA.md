@@ -181,7 +181,7 @@ lines split across many text objects and fonts subset to the glyphs they used.
 | A whole line rewritten in a page macOS itself drew | 4/4 scripts |
 | Every shaped paragraph on page 1 of the real licence, rewritten in turn | Arabic 12/17, Hebrew 13/15, Devanagari 9/10, Thai 10/10 |
 | A justified paragraph is still justified after rewriting | yes |
-| The replacement face matches the weight most of the paragraph is set in | yes |
+| The replacement face and size match what most of the paragraph is set in | yes |
 | A paragraph rewritten with the text it already holds, where nothing should move | all four scripts |
 | A paragraph rebroken into lines, including Thai, which has no spaces | yes |
 | Clipping paths are not mistaken for rules between paragraphs | yes |

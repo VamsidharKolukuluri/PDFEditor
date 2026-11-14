@@ -536,7 +536,28 @@ extension PDFiumDocument {
         // 3. Where to draw. Undoing the CTM puts the block in page space, so the
         //    unit's own bounds give the anchors directly.
         guard let inverse = first.showing.ctm.inverted else { return declining("the text block's matrix can't be undone") }
-        let size = first.showing.fontSize * first.showing.matrix.xScale
+        // The size most of the unit's characters are set in, not the first
+        // object's: a paragraph that opens with a larger heading would
+        // otherwise come back set throughout at the heading's size.
+        var charactersAtSize: [Double: Int] = [:]
+        for t in removed {
+            let drawn = t.showing.fontSize * t.showing.matrix.xScale
+            guard drawn > 0 else { continue }
+            let op = operations[walker.objects[t.index].operationIndex]
+            var count = 0
+            func tally(_ operand: PDFObject) {
+                switch operand {
+                case .string(let d): count += max(1, d.count / t.codeWidth)
+                case .array(let items): items.forEach(tally)
+                default: break
+                }
+            }
+            if let last = op.operands.last { tally(last) }
+            charactersAtSize[(drawn * 100).rounded() / 100, default: 0] += count
+        }
+        let size = charactersAtSize.max { a, b in
+            a.value != b.value ? a.value < b.value : a.key < b.key
+        }?.key ?? (first.showing.fontSize * first.showing.matrix.xScale)
         guard size > 0 else { return declining("the original text has no size") }
 
         // The paragraph keeps the rhythm it already had: its topmost baseline

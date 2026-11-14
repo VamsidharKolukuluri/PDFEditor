@@ -13,6 +13,39 @@ enum ComplexScriptFixture {
         withSerializedPDFContext { make(lines, size: size, leading: leading) }
     }
 
+    /// A page whose lines are made of several runs, each with its own family
+    /// and point size — a heading word before body text, say.
+    static func mixedPage(_ lines: [[(text: String, family: String, points: CGFloat)]],
+                          size: CGSize = CGSize(width: 420, height: 300), leading: CGFloat = 23) -> Data {
+        withSerializedPDFContext { makeMixed(lines, size: size, leading: leading) }
+    }
+
+    private static func makeMixed(_ lines: [[(text: String, family: String, points: CGFloat)]],
+                                  size: CGSize, leading: CGFloat) -> Data {
+        let out = NSMutableData()
+        guard let consumer = CGDataConsumer(data: out) else { return Data() }
+        var box = CGRect(origin: .zero, size: size)
+        guard let ctx = CGContext(consumer: consumer, mediaBox: &box, nil) else { return Data() }
+        ctx.beginPDFPage(nil)
+        var y = size.height - 50
+        for line in lines {
+            let joined = CFAttributedStringCreateMutable(nil, 0)!
+            for run in line {
+                let font = CTFontCreateWithName(run.family as CFString, run.points, nil)
+                let attrs: [CFString: Any] = [kCTFontAttributeName: font,
+                                              kCTForegroundColorAttributeName: CGColor(red: 0, green: 0, blue: 0, alpha: 1)]
+                guard let piece = CFAttributedStringCreate(nil, run.text as CFString, attrs as CFDictionary) else { continue }
+                CFAttributedStringReplaceAttributedString(joined, CFRange(location: CFAttributedStringGetLength(joined), length: 0), piece)
+            }
+            ctx.textPosition = CGPoint(x: 40, y: y)
+            CTLineDraw(CTLineCreateWithAttributedString(joined), ctx)
+            y -= leading
+        }
+        ctx.endPDFPage()
+        ctx.closePDF()
+        return out as Data
+    }
+
     private static func make(_ lines: [(String, String)], size: CGSize, leading: CGFloat) -> Data {
         let out = NSMutableData()
         guard let consumer = CGDataConsumer(data: out) else { return Data() }

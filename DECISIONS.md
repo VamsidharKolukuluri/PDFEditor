@@ -480,8 +480,9 @@ these runs are two-byte glyph ids, so the space is added as an extra pen
 movement at each gap. A line that would need its spaces doubled is left short
 instead — better a short line than a line with holes in it.
 
-One face is used for a whole shaped run, and it is taken from the font most of
-the unit's characters are set in, not from whichever run comes first. These
+One face and one size are used for a whole shaped run, and both are taken from
+what most of the unit's characters are set in, not from whichever run comes
+first. These
 paragraphs open with a bold heading and continue in regular; taking the first
 run's style set the whole paragraph bold, which is plain to see on the page.
 The heading's weight is still lost, so the app says that the text was set in

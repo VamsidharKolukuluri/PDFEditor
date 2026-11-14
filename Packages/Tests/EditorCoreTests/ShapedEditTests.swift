@@ -495,3 +495,53 @@ extension RealShapedDocumentTests {
         }
     }
 }
+
+/// What happens when one unit is set in more than one style. A shaped run is
+/// written in a single face at a single size, so which one is chosen matters:
+/// taking it from whichever run comes first sets a whole paragraph in the
+/// style of its opening word.
+@Suite(.serialized)
+struct ShapedMixedStyleTests {
+
+    /// A line that opens with a large word and continues much smaller.
+    static func mixedSizeLine() -> Data {
+        ComplexScriptFixture.mixedPage([
+            [("مهم ", "GeezaPro", 22), ("هذا نص عربي عادي يتبع العنوان", "GeezaPro", 11)],
+            [("هذا سطر ثان من النص العادي بنفس الحجم", "GeezaPro", 11)],
+            [("وهذا سطر ثالث من النص العادي أيضا هنا", "GeezaPro", 11)],
+        ])
+    }
+
+    @Test
+    func theSizeComesFromMostOfTheTextNotTheFirstWord() async throws {
+        let data = Self.mixedSizeLine()
+        let model = try await modelPage(data).model
+        guard let unit = model.units.max(by: { $0.lines.count < $1.lines.count }) else {
+            Issue.record("no unit"); return
+        }
+        let sizes = unit.lines.flatMap { $0.runs.map { r in (r.fontSize, r.text.count) } }
+        print("MIXEDSIZE: lines=\(unit.lines.count) runs=\(sizes.map { "\(Int($0.0))×\($0.1)" }.joined(separator: " "))")
+        guard let runs = RealShapedDocumentTests.runs(for: unit, text: unit.flowingText) else {
+            Issue.record("shaping declined"); return
+        }
+        let bounds = PDFiumDocument.PageRect(minX: unit.bounds.minX, minY: unit.bounds.minY,
+                                             maxX: unit.bounds.maxX, maxY: unit.bounds.maxY)
+        let indices = unit.objectIndices
+        let outcome = try await PDFiumActor.run { () -> PDFiumDocument.UnitSpliceOutcome? in
+            let doc = try PDFiumDocument(data: data); defer { doc.close() }
+            return try doc.splicingUnit(originalData: data, pageIndex: 0, objectIndices: indices,
+                                        unitBounds: bounds, newText: unit.flowingText,
+                                        alignment: .left, wrapsLines: true, shaping: runs)
+        }
+        let reason = await PDFiumDocument.lastSpliceDecline ?? "-"
+        guard let outcome else {
+            Issue.record(Comment(rawValue: "declined: \(reason)")); return
+        }
+        // What size did the rewritten text actually come out at?
+        let written = try await modelPage(outcome.data).model
+        let fresh = written.units.flatMap { $0.lines.flatMap { $0.runs.map(\.fontSize) } }
+        let common = Dictionary(grouping: fresh, by: { Int($0.rounded()) }).max { $0.value.count < $1.value.count }?.key ?? 0
+        print("MIXEDSIZE: rewritten sizes \(Set(fresh.map { Int($0.rounded()) }).sorted()) most common \(common)")
+        #expect(common == 11, Comment(rawValue: "the text came back at \(common)pt, not the 11pt most of it was set in"))
+    }
+}
