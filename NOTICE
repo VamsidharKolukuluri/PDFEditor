@@ -1,0 +1,6 @@
+PDF Editor
+Copyright 2026 Vamsidhar Kolukuluri
+
+This product includes PDFium (https://pdfium.googlesource.com/pdfium/),
+licensed under the BSD-3-Clause license; see Vendor/PDFIUM_LICENSE and
+Vendor/PDFIUM_THIRD_PARTY_LICENSES for PDFium's own third-party notices.
