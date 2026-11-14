@@ -169,6 +169,16 @@ them against the originals by eye.
 | Tagged PDF (marked content survives an edit) | — |
 | Two fonts sharing one BaseFont name (PDFium regenerates against the right one) | — |
 
+## Editing while pages are being drawn
+
+Everything PDFium does goes through one global actor, so an edit shares a
+queue with every page being rendered. Measured by hand on a quiet machine: an
+edit behind eight full-page renders of a dense licence took 91ms against 7ms
+unqueued — under the threshold where anyone notices. The automated test
+asserts the part that doesn't depend on the machine: edits applied while
+rendering is in flight still come out correct and still leave the original
+bytes alone.
+
 ## Rotated pages
 
 | Check | Result |
