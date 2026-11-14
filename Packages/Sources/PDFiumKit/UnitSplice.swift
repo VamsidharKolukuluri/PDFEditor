@@ -73,8 +73,11 @@ extension PDFiumDocument {
             guard let showing = walker.objects[index].text, let obj = FPDFPage_GetObject(page, Int32(index)),
                   let font = FPDFTextObj_GetFont(obj) else { return decline() }
             let op = operations[walker.objects[index].operationIndex]
+            // The text matrix matters as much as the CTM: a run turned by its
+            // own Tm would otherwise be rewritten flat along the page's x axis.
             guard ["Tj", "TJ", "'", "\""].contains(op.name), showing.renderMode < 4,
                   abs(showing.ctm.b) < 1e-9, abs(showing.ctm.c) < 1e-9, abs(showing.ctm.a - showing.ctm.d) < 1e-9, showing.ctm.a > 0,
+                  abs(showing.matrix.b) < 1e-6, abs(showing.matrix.c) < 1e-6,
                   showing.endTextIndex > walker.objects[index].operationIndex, operations[showing.endTextIndex].name == "ET",
                   let codeWidth = codeWidth(fontDict: file.resolve(fonts[showing.fontResource] ?? .null), file: file)
             else { return decline() }

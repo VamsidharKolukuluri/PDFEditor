@@ -47,27 +47,33 @@ struct PerformanceTests {
         #expect(pages.count == 300)
         #expect(parse < 0.5, "parsing the file took \(parse)s")
 
-        let t1 = Date()
-        let (raw, model) = try await PDFiumActor.run { () -> (RawPageData, PageModel) in
+        // Time the work inside the actor, not the wait to get on to it. Every
+        // PDFium call in the whole test run goes through one global actor, so a
+        // stopwatch started out here measures how busy the machine is.
+        let (raw, model, modelTime) = try await PDFiumActor.run { () -> (RawPageData, PageModel, TimeInterval) in
+            let t1 = Date()
             let doc = try PDFiumDocument(data: data); defer { doc.close() }
             let raw = doc.extractPage(at: 150)
-            return (raw, PageModelBuilder.build(from: raw))
+            let model = PageModelBuilder.build(from: raw)
+            return (raw, model, Date().timeIntervalSince(t1))
         }
-        let modelTime = Date().timeIntervalSince(t1)
         #expect(modelTime < 0.5, "modelling page 151 took \(modelTime)s")
         #expect(model.units.contains { $0.text.contains("Page 151 line 20") })
 
         // Line 20 sits at y = 790 - 19 × 18; its text object is what the fast path edits.
         let lineChar = try #require(raw.chars.first { !$0.isGenerated && abs($0.originY - (790 - 19 * 18)) < 1 })
         let index = lineChar.textObjectIndex
-        let t2 = Date()
-        let outcome = try await PDFiumActor.run { () -> PDFiumDocument.SpliceOutcome? in
+        let (outcome, splice) = try await PDFiumActor.run { () -> (PDFiumDocument.SpliceOutcome?, TimeInterval) in
+            let t2 = Date()
             let doc = try PDFiumDocument(data: data); defer { doc.close() }
-            return try doc.splicingTextObject(originalData: data, pageIndex: 150, objectIndex: index, newText: "Page 151 line 20: edited", alignment: .left)
+            let result = try doc.splicingTextObject(originalData: data, pageIndex: 150, objectIndex: index,
+                                                    newText: "Page 151 line 20: edited", alignment: .left)
+            return (result, Date().timeIntervalSince(t2))
         }
-        let splice = Date().timeIntervalSince(t2)
         let result = try #require(outcome)
         #expect(result.coverageSatisfied)
+        print(String(format: "PERF parse=%.3fs model=%.3fs splice=%.3fs (splice/parse=%.1f×)",
+                     parse, modelTime, splice, splice / max(parse, 0.0001)))
         #expect(splice < 0.8, "splicing on page 151 took \(splice)s")
         #expect(result.data.count - data.count < 3000)
     }

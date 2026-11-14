@@ -502,6 +502,35 @@ a paragraph with the text it already holds — where nothing should move —
 works in all four. Rendering was inspected, not just extraction: joined forms,
 conjuncts and the reordered short-i all draw correctly.
 
+## Why text on a rotated page is still read-only
+
+Worth writing down, because the obvious relaxation looks right and isn't.
+
+A page can carry a `/Rotate`, and the two cases that produces are opposites.
+A sheet scanned sideways has its glyphs drawn at an angle in page space and a
+`/Rotate` that sets them upright, so the text reads normally on screen. A page
+the reader has turned — with this app's own Page menu, say — has upright
+glyphs and a rotation that makes them read sideways on screen.
+
+So "text is upright on screen" and "text the splicer can write" are opposite
+sets, which was measured both ways:
+
+- Upright glyphs on a turned page: every splicer rewrites them correctly and
+  verifies, at 90°, 180° and 270°. The text just shows up sideways to read.
+- Glyphs drawn at an angle, set upright by the rotation: reads normally, and
+  every splicer refuses, because they lay a line out along the page's x axis
+  and cannot write one that runs at an angle to it.
+
+Offering the second case because it looks editable only moves the refusal to
+after the reader has typed. Both stay read-only until a splicer can write a
+line at an angle, which means a rotated text matrix and a layout that advances
+along it. The reason shown now says what can still be done — moved, restyled,
+deleted — rather than only what can't.
+
+While measuring this, the unit splicer turned out to guard the CTM for
+rotation but not the text matrix, so a run turned by its own `Tm` would have
+been rewritten flat along the page. That guard is now on both.
+
 ## A clipping path is not a line on the page
 
 Whether a path is painted is decided by the operator it was drawn with, not by

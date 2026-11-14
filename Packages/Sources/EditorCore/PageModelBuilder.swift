@@ -12,7 +12,7 @@ public enum PageModelBuilder {
         let pageRotated = raw.isRotated
         let rules = raw.paths.flatMap(\.horizontalRules)
 
-        let segments = buildSegments(chars: raw.chars)
+        let segments = buildSegments(chars: raw.chars, pageRotation: raw.rotation)
         let units = buildUnits(
             segments: segments, rules: rules,
             pageWidth: raw.width, pageRotated: pageRotated
@@ -43,8 +43,9 @@ public enum PageModelBuilder {
         if raw.rotation != 0 {
             // Extraction is in the page's user space; the app shows the page as
             // PDFium renders it (rotated). Report every box in that displayed
-            // space so hit-testing and Arrange line up. Text stays read-only here:
-            // its baselines run across the screen.
+            // space so hit-testing and Arrange line up. Text is read-only on
+            // these pages — see the note by `isUprightOnScreen` for why the
+            // obvious relaxation doesn't work.
             let space = PageSpace(rotation: raw.rotation, displayWidth: raw.width, displayHeight: raw.height)
             func map(_ r: EdgeRect) -> EdgeRect {
                 let d = space.toDisplay(minX: r.minX, minY: r.minY, maxX: r.maxX, maxY: r.maxY)
@@ -55,7 +56,8 @@ public enum PageModelBuilder {
                 u.bounds = map(unit.bounds)
                 u.lines = unit.lines.map { line in var l = line; l.bounds = map(line.bounds); return l }
                 u.editable = false
-                u.notEditableReason = u.notEditableReason ?? String(localized: "Text on a rotated page can be moved or deleted, not edited.")
+                u.notEditableReason = u.notEditableReason
+                    ?? String(localized: "Text on a rotated page can’t be edited yet. It can be moved, restyled or deleted.")
                 return u
             }
             model.images = model.images.map { var i = $0; i.bounds = map($0.bounds); return i }
@@ -84,7 +86,7 @@ public enum PageModelBuilder {
         var sharesBaseline: Bool   // another segment on the same line (table row)
     }
 
-    static func buildSegments(chars: [RawChar]) -> [WorkSegment] {
+    static func buildSegments(chars: [RawChar], pageRotation: Int = 0) -> [WorkSegment] {
         // Visible glyphs only; generated chars are break hints, not glyphs.
         let visible = chars.filter { !$0.isGenerated && !$0.isInvisible && !$0.text.isEmpty }
         guard !visible.isEmpty else { return [] }
@@ -106,7 +108,7 @@ public enum PageModelBuilder {
         var segments: [WorkSegment] = []
         for line in lines {
             let ordered = line.sorted { $0.originX < $1.originX }
-            var lineSegments = splitLineIntoSegments(ordered)
+            var lineSegments = splitLineIntoSegments(ordered, pageRotation: pageRotation)
             // Glyphs sit on the page left to right whatever the script, so a
             // right-to-left line comes out of that sort backwards. Put its runs
             // back into reading order, which is the order a person typed them
@@ -126,7 +128,23 @@ public enum PageModelBuilder {
 
     /// Splits a baseline's characters into segments on large horizontal gaps
     /// (table columns), then builds runs and trims trailing spaces.
-    private static func splitLineIntoSegments(_ chars: [RawChar]) -> [WorkSegment] {
+    /// Whether a glyph drawn at `angle` in page space reads left to right once
+    /// the page's own rotation has been applied.
+    ///
+    /// This is the right question to ask of a sheet scanned sideways and set
+    /// upright by a `/Rotate`: its text reads normally on screen. It is not yet
+    /// what decides whether text can be edited, because the splicers lay out
+    /// along the page's x axis and cannot write a line that runs at an angle —
+    /// so text that looks editable would fail at the last step. The two cases
+    /// are opposites: text that splices cleanly is the text that shows up
+    /// sideways, and text that reads normally is the text drawn at an angle.
+    static func isUprightOnScreen(angle: Double, pageRotation: Int) -> Bool {
+        let degrees = angle * 180 / .pi - Double(pageRotation) * 90
+        let normalized = (degrees.truncatingRemainder(dividingBy: 360) + 360).truncatingRemainder(dividingBy: 360)
+        return normalized < 0.01 || normalized > 359.99
+    }
+
+    private static func splitLineIntoSegments(_ chars: [RawChar], pageRotation: Int) -> [WorkSegment] {
         var groups: [[RawChar]] = []
         var current: [RawChar] = []
         var lastNonSpaceRight: Double?
@@ -146,7 +164,7 @@ public enum PageModelBuilder {
         }
         if !current.isEmpty { groups.append(current) }
 
-        return groups.compactMap { makeSegment(insertingWordBreaks(trimSpaces($0))) }
+        return groups.compactMap { makeSegment(insertingWordBreaks(trimSpaces($0)), pageRotation: pageRotation) }
     }
 
     private static func trimSpaces(_ chars: [RawChar]) -> [RawChar] {
@@ -180,7 +198,7 @@ public enum PageModelBuilder {
         return result
     }
 
-    private static func makeSegment(_ chars: [RawChar]) -> WorkSegment? {
+    private static func makeSegment(_ chars: [RawChar], pageRotation: Int) -> WorkSegment? {
         guard !chars.isEmpty else { return nil }
 
         // Dominant baseline and size from non-space glyphs.
@@ -221,7 +239,11 @@ public enum PageModelBuilder {
 
         guard !runs.isEmpty else { return nil }
         let allBoxes = chars.map { EdgeRect(minX: $0.left, minY: $0.bottom, maxX: $0.right, maxY: $0.top) }
-        let hasRotated = chars.contains { abs($0.angle) > 0.0001 }
+        // What matters is how the text sits on the screen, not in the page's
+        // own coordinates. A sheet scanned sideways has every glyph turned and
+        // a /Rotate that turns it back; the reader sees ordinary upright text,
+        // and so should the editor.
+        let hasRotated = chars.contains { !isUprightOnScreen(angle: $0.angle, pageRotation: pageRotation) }
         return WorkSegment(
             runs: runs, baselineY: baseline, bounds: EdgeRect.bounding(allBoxes)!,
             fontSize: fontSize, hasRotatedGlyph: hasRotated, sharesBaseline: false
@@ -284,7 +306,8 @@ public enum PageModelBuilder {
             var editable = true
             var reason: String?
             if pageRotated {
-                editable = false; reason = "Text on a rotated page can’t be edited yet."
+                editable = false
+                reason = "Text on a rotated page can’t be edited yet. It can be moved, restyled or deleted."
             } else if segs.contains(where: { $0.hasRotatedGlyph }) {
                 editable = false; reason = "Rotated text can’t be edited yet."
             }

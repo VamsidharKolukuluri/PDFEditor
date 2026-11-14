@@ -169,6 +169,14 @@ them against the originals by eye.
 | Tagged PDF (marked content survives an edit) | — |
 | Two fonts sharing one BaseFont name (PDFium regenerates against the right one) | — |
 
+## Rotated pages
+
+| Check | Result |
+| --- | --- |
+| Upright text on a page turned 90°, 180°, 270° splices and verifies | yes |
+| Text drawn at an angle is refused up front, and the refusal is warranted | yes |
+| The refusal says what can still be done to the text | yes |
+
 ## Scripts that shape and reorder
 
 Automated, in `ShapedEditTests` and `RealShapedDocumentTests`. The documents are

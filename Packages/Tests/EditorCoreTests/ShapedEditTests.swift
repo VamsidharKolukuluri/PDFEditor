@@ -545,3 +545,100 @@ struct ShapedMixedStyleTests {
         #expect(common == 11, Comment(rawValue: "the text came back at \(common)pt, not the 11pt most of it was set in"))
     }
 }
+
+/// Text on a rotated page. The editor refuses it outright, which is awkward
+/// given the app's own Page menu is what rotates pages. The question this
+/// answers is whether the refusal is really about the splicer — which works in
+/// page space, where rotation changes nothing — or only about the editor's
+/// geometry on screen.
+@Suite(.serialized)
+struct RotatedPageTextTests {
+
+    /// A page drawn sideways and set upright by its own /Rotate — a scan of a
+    /// landscape sheet. Its text reads normally on screen, so the question is
+    /// what the model has to add up to know that.
+    @Test
+    func measureScreenAngleOfTextOnTurnedPages() async throws {
+        for (drawn, rotate) in [(1, 1), (1, 3), (3, 1), (3, 3), (0, 0)] {
+            let flat = ComplexScriptFixture.turnedPage("Hello world|Second line", quarterTurns: drawn)
+            let data = rotate == 0 ? flat
+                : try PageTreeEditor.apply(.rotate(IndexSet(integer: 0), quarterTurns: rotate), to: try PDFFile(data: flat))
+            let raw = try await modelPage(data).raw
+            let angles = Set(raw.chars.filter { !$0.isGenerated }.map { Int((($0.angle * 180 / .pi).rounded() + 360)) % 360 })
+            print("TURNED drawn=\(drawn * 90)° rotate=\(rotate * 90)°: pageRotation=\(raw.rotation) glyphAngles=\(angles.sorted()) "
+                  + "sum=\(angles.map { ($0 + raw.rotation * 90) % 360 }.sorted()) "
+                  + "diff=\(angles.map { (($0 - raw.rotation * 90) % 360 + 360) % 360 }.sorted())")
+        }
+    }
+
+    @Test
+    func theSplicerDoesNotCareThatThePageIsRotated() async throws {
+        for quarterTurns in [1, 2, 3] {
+            let flat = FixturePDF.invoice()
+            let rotated = try PageTreeEditor.apply(.rotate(IndexSet(integer: 0), quarterTurns: quarterTurns),
+                                                   to: try PDFFile(data: flat))
+            let model = try await modelPage(rotated).model
+            let refused = model.units.filter { !$0.editable }
+            let reasons = Set(refused.compactMap(\.notEditableReason))
+            // Find the same cell the flat fixture's tests edit.
+            guard let cell = model.units.first(where: { $0.text == "R1C1" }),
+                  let index = cell.primaryObjectIndex else {
+                print("ROTATED \(quarterTurns * 90)°: no R1C1 unit among \(model.units.count)")
+                Issue.record(Comment(rawValue: "\(quarterTurns * 90)°: the page didn't model"))
+                continue
+            }
+            let outcome = try await PDFiumActor.run { () -> PDFiumDocument.SpliceOutcome? in
+                let doc = try PDFiumDocument(data: rotated); defer { doc.close() }
+                return try doc.splicingTextObject(originalData: rotated, pageIndex: 0, objectIndex: index,
+                                                  newText: "R2C2", alignment: .left)
+            }
+            print("ROTATED \(quarterTurns * 90)°: units=\(model.units.count) refused=\(refused.count) "
+                  + "reasons=\(reasons.map { String($0.prefix(40)) }.joined(separator: " | ")) "
+                  + "splice=\(outcome.map { $0.coverageSatisfied ? "applied" : "uncovered" } ?? "declined")")
+            #expect(outcome?.coverageSatisfied == true,
+                    Comment(rawValue: "\(quarterTurns * 90)°: the splicer refused a rotated page"))
+        }
+    }
+}
+
+extension RotatedPageTextTests {
+    /// A sheet scanned sideways and set upright by its own /Rotate reads
+    /// normally on screen, and it is tempting to offer its text for editing on
+    /// that basis. It doesn't work: the splicers lay a line out along the
+    /// page's x axis, and this text runs at an angle to it, so every path
+    /// refuses at the last step. The refusal belongs up front, where it can be
+    /// explained, rather than after the reader has typed.
+    @Test
+    func textDrawnAtAnAngleIsRefusedByEverySplicer() async throws {
+        for (drawn, rotate) in [(1, 3), (3, 1)] {
+            let sideways = ComplexScriptFixture.turnedPage("Hello world|Second line", quarterTurns: drawn)
+            let data = try PageTreeEditor.apply(.rotate(IndexSet(integer: 0), quarterTurns: rotate),
+                                                to: try PDFFile(data: sideways))
+            let model = try await modelPage(data).model
+            #expect(model.units.allSatisfy { !$0.editable },
+                    Comment(rawValue: "drawn \(drawn * 90)°: text at an angle was offered for editing"))
+
+            // And prove the refusal is warranted, not merely cautious.
+            let box = PDFiumDocument.PageRect(minX: 0, minY: 0, maxX: 400, maxY: 300)
+            let indices = model.units.flatMap(\.objectIndices)
+            let outcome = try await PDFiumActor.run { () -> PDFiumDocument.UnitSpliceOutcome? in
+                let doc = try PDFiumDocument(data: data); defer { doc.close() }
+                return try doc.splicingUnit(originalData: data, pageIndex: 0, objectIndices: indices,
+                                            unitBounds: box, newText: "Hello world",
+                                            alignment: .left, wrapsLines: false)
+            }
+            #expect(outcome == nil, Comment(rawValue: "drawn \(drawn * 90)°: the unit splice claimed it could do this"))
+        }
+    }
+
+    /// Upright content on a page the reader has turned still reads sideways on
+    /// screen, and is still refused.
+    @Test
+    func textTurnedSidewaysOnScreenIsStillRefused() async throws {
+        let flat = FixturePDF.invoice()
+        let turned = try PageTreeEditor.apply(.rotate(IndexSet(integer: 0), quarterTurns: 1), to: try PDFFile(data: flat))
+        let model = try await modelPage(turned).model
+        #expect(model.units.allSatisfy { !$0.editable }, "sideways text was offered for editing")
+        #expect(model.units.compactMap(\.notEditableReason).allSatisfy { $0.contains("rotated page") })
+    }
+}
