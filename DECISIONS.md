@@ -473,6 +473,21 @@ order: a sentence that quotes a Latin name has no single order a writer and a
 reader agree on, but nothing may be lost, gained or swapped. Single-direction
 lines keep the strict check.
 
+Justification is kept. Every line of a justified paragraph but the last is
+stretched back out to its column, and the room goes into the spaces. Word
+spacing can't do it: that operator acts only on the single-byte code 32, and
+these runs are two-byte glyph ids, so the space is added as an extra pen
+movement at each gap. A line that would need its spaces doubled is left short
+instead — better a short line than a line with holes in it.
+
+One face is used for a whole shaped run, and it is taken from the font most of
+the unit's characters are set in, not from whichever run comes first. These
+paragraphs open with a bold heading and continue in regular; taking the first
+run's style set the whole paragraph bold, which is plain to see on the page.
+The heading's weight is still lost, so the app says that the text was set in
+more than one font and is now in one. Per-run styling in shaped text is the
+honest fix and is not done.
+
 Three things a reader and a writer can legitimately disagree about, which
 verification therefore tolerates: where the spaces fall, since a PDF stores
 gaps between glyphs and not spaces; which way a bracket faces, since right-to-
@@ -480,7 +495,7 @@ left text mirrors them; and where neutral characters sit, since `1.` in an
 Arabic sentence is read back as `.1`. None of these change what is drawn.
 
 Measured on Apple's own macOS licence in four scripts, rewriting every shaped
-paragraph on page 1: Arabic 11/17, Hebrew 10/15, Devanagari 9/10, Thai 10/10.
+paragraph on page 1: Arabic 12/17, Hebrew 13/15, Devanagari 9/10, Thai 10/10.
 The rest are refused with the document untouched and a reason given. Rewriting
 a paragraph with the text it already holds — where nothing should move —
 works in all four. Rendering was inspected, not just extraction: joined forms,

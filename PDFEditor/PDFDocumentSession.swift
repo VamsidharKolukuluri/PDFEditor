@@ -607,7 +607,7 @@ final class PDFDocumentSession {
         let scriptOfNewText = PageModelBuilder.complexScript(inText: request.newText)
         if onlyFamilyChanged, unit.supportsSimpleEdit, scriptOfNewText == nil,
            let objectIndex = unit.primaryObjectIndex {
-            let fontName = unit.lines.first?.runs.first?.fontName ?? ""
+            let fontName = unit.dominantFontName ?? unit.lines.first?.runs.first?.fontName ?? ""
             let hint: PDFiumDocument.TextAlignmentHint = unit.alignment == .center ? .center
                 : (unit.alignment == .right ? .right : .left)
             // The face to embed if the original font can't draw the text (or the
@@ -721,8 +721,14 @@ final class PDFDocumentSession {
                 .debug("spliced shaped unit (+\(spliced.data.count - data.count) bytes)")
             // A reshaped line can come out wider than the slot it sits in, so it
             // gets the same warning a Latin one would.
-            return .applied(spliced.data,
-                            notice: await notice(lineDelta: spliced.lineDelta, writtenBounds: spliced.writtenBounds, request: request))
+            // One face is used for the whole run, so a paragraph that mixed
+            // faces — a bold lead-in, an italic phrase — comes back in one.
+            // Say so rather than let it pass unremarked.
+            let flattened = unit.hasMixedFonts
+                ? String(localized: "The text was set in more than one font; it is now all in one.")
+                : nil
+            let grown = await notice(lineDelta: spliced.lineDelta, writtenBounds: spliced.writtenBounds, request: request)
+            return .applied(spliced.data, notice: [flattened, grown].compactMap { $0 }.first)
         }
 
         // Unit planner.

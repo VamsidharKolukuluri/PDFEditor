@@ -40,9 +40,27 @@ public enum FallbackFontProvider {
             return face
         }
         guard let name = systemFaceName(covering: text) else { return nil }
+        // Take the weight and slope from the font being replaced, not from
+        // whichever cut of the substitute family CoreText happened to offer.
+        // Without this a regular paragraph can come back set in bold, which is
+        // obvious on the page even when every glyph is right.
+        if let originalFontName, let family = familyName(ofFace: name),
+           let matched = embeddable(family: family, matching: originalFontName),
+           EmbeddedFontBuilder.shapedRun(for: matched, text: text) != nil {
+            return matched
+        }
         guard let face = embeddable(forFontName: name),
               EmbeddedFontBuilder.shapedRun(for: face, text: text) != nil else { return nil }
         return face
+    }
+
+    /// The family an installed face belongs to.
+    static func familyName(ofFace postScriptName: String) -> String? {
+        return CoreTextLock.withLock {
+            let font = CTFontCreateWithName(postScriptName as CFString, 12, nil)
+            let family = CTFontCopyFamilyName(font) as String
+            return family.isEmpty ? nil : family
+        }
     }
 
     /// The PostScript name of the installed face CoreText would use for `text`.

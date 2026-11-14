@@ -558,9 +558,17 @@ extension PDFiumDocument {
         for opIndex in first.showing.fillColorOperations {
             block += String(decoding: bytes[operations[opIndex].range], as: UTF8.self) + " "
         }
+        // A justified paragraph keeps its justification: every line but the
+        // last is stretched back out to the column it came from. The last line
+        // of a paragraph is set as it falls, as any typesetter would.
+        let columnWidth = (unitBounds.maxX - unitBounds.minX) / size * 1000
         var drawn: [PageRect] = []
         for (index, line) in lines.enumerated() {
-            let lineWidth = line.penAdvance / 1000 * size
+            let justifyTo: Double? = (alignment == .justify && index < lines.count - 1) ? columnWidth : nil
+            // A justified line fills the column, unless it was already wider,
+            // in which case it keeps the width it has rather than being shrunk.
+            let widthInEm = justifyTo.map { max($0, line.penAdvance) } ?? line.penAdvance
+            let lineWidth = widthInEm / 1000 * size
             let anchor: Double = switch (line.rightToLeft, alignment) {
             case (true, _), (_, .right): unitBounds.maxX - lineWidth    // reads from the right edge
             case (_, .center): (unitBounds.minX + unitBounds.maxX - lineWidth) / 2
@@ -568,7 +576,8 @@ extension PDFiumDocument {
             }
             let baseline = firstBaseline - pitch * Double(index)
             block += "1 0 0 1 \(Serializer.formatReal(anchor)) \(Serializer.formatReal(baseline)) Tm "
-            block += ShapedText.fragment(line, resourceName: resourceName, fontSize: size).operators + " "
+            block += ShapedText.fragment(line, resourceName: resourceName, fontSize: size,
+                                         justifyTo: justifyTo).operators + " "
             drawn.append(PageRect(minX: anchor, minY: baseline, maxX: anchor + lineWidth, maxY: baseline + size))
         }
         block += "ET Q\n"

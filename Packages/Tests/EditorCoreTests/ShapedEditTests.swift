@@ -204,7 +204,7 @@ extension RealShapedDocumentTests {
     /// several lines is rebroken to its own column width.
     static func runs(for unit: TextUnit, text: String) -> [ShapedRun]? {
         guard let face = FallbackFontProvider.embeddable(covering: text,
-                                                         preferring: unit.lines.first?.runs.first?.fontName) else { return nil }
+                                                         preferring: unit.dominantFontName) else { return nil }
         guard unit.lines.count > 1 else {
             return EmbeddedFontBuilder.shapedRun(for: face, text: text).map { [$0] }
         }
@@ -351,7 +351,7 @@ struct ShapedParagraphTests {
                 continue
             }
             guard let face = FallbackFontProvider.embeddable(covering: sample.longer,
-                                                             preferring: unit.lines.first?.runs.first?.fontName) else {
+                                                             preferring: unit.dominantFontName) else {
                 Issue.record(Comment(rawValue: "\(sample.name): no face")); continue
             }
             let fontSize = unit.lines.first?.fontSize ?? 12
@@ -465,6 +465,33 @@ extension RealShapedDocumentTests {
             // A page of running text has a handful of real rules at most.
             #expect(rules.count < page.model.units.count,
                     Comment(rawValue: "\(document.name): \(rules.count) rules for \(page.model.units.count) units"))
+        }
+    }
+}
+
+extension RealShapedDocumentTests {
+    /// Which face replaces the document's own. An edit that silently changes
+    /// the weight is obvious on the page even when every glyph is correct.
+    @Test
+    func theReplacementFaceMatchesTheOriginal() async throws {
+        for document in Self.documents {
+            guard let data = try? Data(contentsOf: URL(fileURLWithPath: document.path)) else { continue }
+            let model = try await modelPage(data).model
+            let paragraphs = model.units.filter { $0.shapedScript != nil && $0.lines.count > 1 }
+            guard let unit = paragraphs.max(by: { $0.lines.count < $1.lines.count }),
+                  let run = unit.lines.first?.runs.first else { continue }
+            let chosen = FallbackFontProvider.embeddable(covering: unit.flowingText, preferring: unit.dominantFontName)
+            print("FACE \(document.name): first “\(run.fontName)” dominant “\(unit.dominantFontName ?? "-")” mixed=\(unit.hasMixedFonts) "
+                  + "→ “\(chosen?.postScriptName ?? "none")” (\(chosen?.family ?? "-"), \(chosen.map { String(describing: $0.source) } ?? "-"))")
+            // These paragraphs open with a bold heading and continue in
+            // regular. Taking the style from the first run would set the whole
+            // of them bold, which is plain to see on the page.
+            let dominantIsBold = (unit.dominantFontName ?? "").lowercased().contains("bold")
+            let chosenIsBold = (chosen?.postScriptName ?? "").lowercased().contains("bold")
+            #expect(chosenIsBold == dominantIsBold,
+                    Comment(rawValue: "\(document.name): “\(unit.dominantFontName ?? "-")” was replaced by “\(chosen?.postScriptName ?? "-")”"))
+            #expect(unit.dominantFontName != run.fontName,
+                    Comment(rawValue: "\(document.name): first and dominant font agree, so this proves nothing"))
         }
     }
 }

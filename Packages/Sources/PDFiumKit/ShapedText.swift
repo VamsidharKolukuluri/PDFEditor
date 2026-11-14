@@ -24,7 +24,20 @@ enum ShapedText {
     /// for alignment, `trailing` one appended afterwards so a following showing
     /// operator still starts where it used to.
     static func fragment(_ run: ShapedRun, resourceName: String, fontSize: Double,
-                         shift: Double = 0, trailing: Double = 0) -> Fragment {
+                         shift: Double = 0, trailing: Double = 0, justifyTo: Double? = nil) -> Fragment {
+        // Justification widens the gaps between words until the line reaches
+        // the column. Word spacing can't do it here — that operator only acts
+        // on the single-byte code 32, and these runs are two-byte glyph ids —
+        // so the room is added at each space as an extra pen movement.
+        let spaces = run.glyphs.filter { $0.characters == [0x20] }.count
+        var share = 0.0
+        if let target = justifyTo, spaces > 0 {
+            let extra = target - run.penAdvance
+            // Only ever stretch, and never past the point of absurdity: a line
+            // that would need its spaces doubled is better left short.
+            if extra > 0.5 && extra / Double(spaces) < 1000 { share = extra / Double(spaces) }
+        }
+
         var body = "["
         if abs(shift) > 1e-6 { body += Serializer.formatReal(-shift) + " " }
         // Walk the glyphs left to right, keeping a pen in 1/1000 em. The pen
@@ -33,15 +46,18 @@ enum ShapedText {
         // out by the next adjustment and nothing drifts along the line.
         var pen = 0.0
         var hex = ""
+        var bonus = 0.0     // room added by justification so far
         for glyph in run.glyphs {
-            let gap = glyph.x - pen
+            let target = glyph.x + bonus
+            let gap = target - pen
             if abs(gap) > 0.5 {
                 if !hex.isEmpty { body += "<" + hex + ">"; hex = "" }
                 body += Serializer.formatReal(-gap) + " "
-                pen = glyph.x
+                pen = target
             }
             hex += String(format: "%04X", glyph.glyph)
             pen += Double(run.package.widths[glyph.glyph] ?? 1000)
+            if share > 0 && glyph.characters == [0x20] { bonus += share }
         }
         if !hex.isEmpty { body += "<" + hex + ">" }
         if abs(trailing) > 1e-6 { body += " " + Serializer.formatReal(-trailing) }

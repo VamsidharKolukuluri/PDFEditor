@@ -66,6 +66,21 @@ public struct TextUnit: Sendable, Identifiable, Equatable {
 
     public var text: String { lines.map(\.text).joined(separator: "\n") }
 
+    /// The font most of the unit's characters are set in. A paragraph that
+    /// opens with a bold heading is still a regular paragraph, and taking the
+    /// style from whichever run happens to come first would set all of it bold.
+    public var dominantFontName: String? {
+        var weightByName: [String: Int] = [:]
+        for run in lines.flatMap(\.runs) { weightByName[run.fontName, default: 0] += run.text.count }
+        return weightByName.max { $0.value < $1.value }?.key
+    }
+
+    /// Whether the unit is set in more than one face. Rewriting it as shaped
+    /// text uses one face throughout, so this is worth telling the reader.
+    public var hasMixedFonts: Bool {
+        Set(lines.flatMap { $0.runs.map(\.fontName) }).count > 1
+    }
+
     /// The text as edited: lines are soft-wrapped, so they're joined with spaces.
     public var flowingText: String { lines.map(\.text).joined(separator: " ") }
 
