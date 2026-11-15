@@ -197,6 +197,21 @@ targets, so undo after Apply invoked a freed text view. It now has a private
 undo manager. Ten runs on the two worst documents and a fresh 36-document
 sweep afterwards: no crash.
 
+## A long session's memory
+
+Forty-six operations in one scripted session on the dense Arabic licence —
+thirty edit-and-undo cycles, ten duplicate-and-undo, six rotate-and-undo —
+with the process's resident size sampled every five seconds:
+
+| | |
+| --- | --- |
+| At open | 172 MB |
+| Peak during the run | 272 MB |
+| Two minutes idle afterwards | 188 MB |
+
+Every operation applied; memory came back down when the work stopped, which
+is the shape a session without a leak has.
+
 ## Editing while pages are being drawn
 
 Everything PDFium does goes through one global actor, so an edit shares a
