@@ -354,10 +354,15 @@ struct DocumentView: View {
     private func perform(_ request: PDFDocumentSession.EditRequest) {
         editQueue.enqueue {
             let current = document.data
+            let started = ContinuousClock.now
             let result = await session.applyEdit(data: current, request: request)
             #if DEBUG
+            // How long the engine took, so a report that an edit "felt slow"
+            // arrives with a number attached.
+            let elapsed = ContinuousClock.now - started
+            let ms = Int(Double(elapsed.components.attoseconds) / 1e15) + Int(elapsed.components.seconds) * 1000
             Logger(subsystem: "com.example.pdfeditor", category: "Edit")
-                .debug("apply \(request.newText.count, privacy: .public) characters, family=\(request.style.family ?? "-", privacy: .public) -> \(String(describing: result).prefix(40), privacy: .public)")
+                .debug("apply \(request.newText.count, privacy: .public) characters, family=\(request.style.family ?? "-", privacy: .public) -> \(String(describing: result).prefix(40), privacy: .public) in \(ms, privacy: .public)ms")
             #endif
             switch result {
             case .applied(let newData, let notice):

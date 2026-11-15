@@ -197,6 +197,20 @@ targets, so undo after Apply invoked a freed text view. It now has a private
 undo manager. Ten runs on the two worst documents and a fresh 36-document
 sweep afterwards: no crash.
 
+## Edit latency on a long document
+
+A 310-page real PDF (2.9 MB), driven in the built app: jump to page 150, edit
+a line, jump to page 300, edit another. The engine's time per edit, as the app
+now logs it (`apply … in Nms`), with a subset font embedded both times:
+
+| Edit | Engine time |
+| --- | --- |
+| Page 150, 25 characters | 56 ms |
+| Page 300, 41 characters | 50 ms |
+
+Modelling a page after a jump took about a second, all of it off the main
+thread.
+
 ## A long session's memory
 
 Forty-six operations in one scripted session on the dense Arabic licence —
