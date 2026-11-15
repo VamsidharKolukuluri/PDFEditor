@@ -21,7 +21,7 @@ extension PDFiumDocument {
     }
 
     private enum FontChoice {
-        case original(encoding: [UInt32: [UInt8]], resource: String)
+        case original(encoding: LearnedEncoding, resource: String)
         case package(EmbeddedFontPackage, gidFor: [UInt32: UInt16])
     }
 
@@ -99,9 +99,9 @@ extension PDFiumDocument {
         }
 
         // Font choice per style, decided during planning.
-        var encodings: [Int: [UInt32: [UInt8]]] = [:]
+        var encodings: [Int: LearnedEncoding] = [:]
         var choices: [Int: FontChoice] = [:]
-        func encoding(for style: EditStyle) -> [UInt32: [UInt8]] {
+        func encoding(for style: EditStyle) -> LearnedEncoding {
             let id = ptrID(style.font)
             if let e = encodings[id] { return e }
             let width = targetByID.values.first { FPDFTextObj_GetFont($0.object) == style.font }?.codeWidth ?? 1
@@ -123,7 +123,7 @@ extension PDFiumDocument {
                 return true
             }
             let enc = encoding(for: style)
-            if sample.unicodeScalars.allSatisfy({ enc[$0.value] != nil }), let resource = resourceByFontID[ptrID(style.font)] {
+            if enc.covers(sample), let resource = resourceByFontID[ptrID(style.font)] {
                 choices[styleIndex] = .original(encoding: enc, resource: resource)
                 return true
             }
@@ -265,8 +265,7 @@ extension PDFiumDocument {
             let codes: [UInt8]
             switch choices[piece.style] {
             case .original(let enc, _)?:
-                var c: [UInt8] = []
-                for u in piece.text.unicodeScalars { guard let code = enc[u.value] else { return decline() }; c += code }
+                guard let c = enc.codes(for: piece.text) else { return decline() }
                 codes = c
             case .package(_, let gidFor)?:
                 var gids: [UInt16] = []

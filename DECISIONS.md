@@ -521,6 +521,21 @@ defined for a space as much as for a letter. Together these took the lossless
 text edit rate across 1,940 real PDFs from 321/380 to 362/380; the remaining
 18 are fonts whose mapping can't be learned or whose encoding can't be written.
 
+## Learning a font's encoding past its ligatures
+
+The splicer learns how to write with a page's own font by lining each
+showing's codes up with the characters PDFium reads back for it. When the
+counts differed the showing was skipped, since a dropped glyph would teach the
+wrong code. Subset fonts from a typesetter broke this completely: every showing
+on a title page contained "fi" or "fl" drawn by one code, PDFium reads those
+back as two characters, nothing was ever learned, and the edit was refused.
+
+Now a surplus of characters over codes is allowed only where a known ligature
+sits at exactly that spot, consuming exactly the surplus; anything else still
+skips the showing. A ligature learned that way is written back as its one code
+when the new text contains the same letters — necessary, because such a font
+often has an "fi" glyph and no "f" of its own. Fourteen files became editable.
+
 ## Why text on a rotated page is still read-only
 
 Worth writing down, because the obvious relaxation looks right and isn't.

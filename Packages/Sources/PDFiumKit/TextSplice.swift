@@ -85,13 +85,11 @@ extension PDFiumDocument {
         var newCodes: [UInt8] = []
         var useEmbedding = preferEmbedding && embedding != nil
         if !useEmbedding {
-            for scalar in newText.unicodeScalars {
-                guard let code = encoding[scalar.value] else {
-                    useEmbedding = embedding != nil
-                    newCodes = []
-                    break
-                }
-                newCodes.append(contentsOf: code)
+            if let codes = encoding.codes(for: newText) {
+                newCodes = codes
+            } else {
+                useEmbedding = embedding != nil
+                newCodes = []
             }
         }
         var embeddedAdvance: Double? = nil
@@ -247,9 +245,44 @@ extension PDFiumDocument {
 
     /// Code bytes for each unicode scalar this font draws on the page, aligned
     /// from the operators' string bytes and PDFium's per-character unicode.
+    /// What the page taught us about writing with one of its fonts: a code for
+    /// each character seen, and a code for each ligature seen — a subset font
+    /// made by a typesetter often has an "fi" glyph and no "f" of its own.
+    struct LearnedEncoding {
+        var byScalar: [UInt32: [UInt8]] = [:]
+        var bySequence: [[UInt32]: [UInt8]] = [:]
+        var isEmpty: Bool { byScalar.isEmpty && bySequence.isEmpty }
+
+        /// Codes for `text`, taking a ligature where the font has one and the
+        /// characters allow it, or nil if some character can't be written.
+        func codes(for text: String) -> [UInt8]? {
+            let scalars = text.unicodeScalars.map(\.value)
+            var out: [UInt8] = []
+            var i = 0
+            while i < scalars.count {
+                var took = false
+                for length in [3, 2] where i + length <= scalars.count {
+                    if let code = bySequence[Array(scalars[i..<i + length])] { out += code; i += length; took = true; break }
+                }
+                if took { continue }
+                guard let code = byScalar[scalars[i]] else { return nil }
+                out += code; i += 1
+            }
+            return out
+        }
+
+        func covers(_ text: String) -> Bool { codes(for: text) != nil }
+    }
+
+    /// Character sequences a font is likely to draw as one glyph. When a
+    /// showing has more characters than codes, these are the only ways the
+    /// difference is allowed to be made up.
+    private static let ligatureSequences: [[UInt32]] = ["ffi", "ffl", "ff", "fi", "fl", "ft", "st", "Th"]
+        .map { $0.unicodeScalars.map(\.value) }
+
     func learnEncoding(page: FPDF_PAGE, font: FPDF_FONT, objects: [PaintedObject],
-                               operations: [ContentOperation], codeWidth: Int) -> [UInt32: [UInt8]] {
-        guard let textPage = FPDFText_LoadPage(page) else { return [:] }
+                               operations: [ContentOperation], codeWidth: Int) -> LearnedEncoding {
+        guard let textPage = FPDFText_LoadPage(page) else { return LearnedEncoding() }
         defer { FPDFText_ClosePage(textPage) }
         // unicode per object pointer, in order
         var unicodeByObject: [Int: [UInt32]] = [:]
@@ -259,13 +292,13 @@ extension PDFiumDocument {
             guard FPDFText_IsGenerated(textPage, i32) == 0, let obj = FPDFText_GetTextObject(textPage, i32) else { continue }
             unicodeByObject[ptrID(obj), default: []].append(FPDFText_GetUnicode(textPage, i32))
         }
-        var result: [UInt32: [UInt8]] = [:]
+        var result = LearnedEncoding()
         // A non-embedded simple font (the standard 14, or a system font the viewer
         // supplies) has every ASCII glyph, and Standard/WinAnsi/MacRoman all agree
         // on 0x20–0x7E except the two quote marks — so those codes are known
         // without having been drawn.
         if codeWidth == 1, FPDFFont_GetIsEmbedded(font) == 0 {
-            for code in UInt32(0x20)...UInt32(0x7E) where code != 0x27 && code != 0x60 { result[code] = [UInt8(code)] }
+            for code in UInt32(0x20)...UInt32(0x7E) where code != 0x27 && code != 0x60 { result.byScalar[code] = [UInt8(code)] }
         }
         for (index, object) in objects.enumerated() where object.kind == .text {
             guard let obj = FPDFPage_GetObject(page, Int32(index)), FPDFTextObj_GetFont(obj) == font else { continue }
@@ -279,8 +312,36 @@ extension PDFiumDocument {
             guard stringBytes.count % codeWidth == 0 else { continue }
             let codes = stride(from: 0, to: stringBytes.count, by: codeWidth).map { Array(stringBytes[$0..<$0 + codeWidth]) }
             let unicode = unicodeByObject[ptrID(obj)] ?? []
-            guard unicode.count == codes.count else { continue } // ligatures or dropped glyphs: don't learn from it
-            for (code, u) in zip(codes, unicode) where result[u] == nil || (u >= 0x20 && u <= 0x7E && result[u] == [UInt8(u)]) { result[u] = code }
+            // Line the codes up with the characters. More characters than codes
+            // means ligatures: one code drew "fi". Each surplus character must be
+            // explained by a known ligature at that spot, or the showing is not
+            // learned from at all — a dropped glyph would teach the wrong thing.
+            var pairs: [(scalars: [UInt32], code: [UInt8])] = []
+            var surplus = unicode.count - codes.count
+            guard surplus >= 0 else { continue }
+            var j = 0
+            var aligned = true
+            for code in codes {
+                guard j < unicode.count else { aligned = false; break }
+                var length = 1
+                if surplus > 0 {
+                    for sequence in Self.ligatureSequences where sequence.count - 1 <= surplus && j + sequence.count <= unicode.count {
+                        if Array(unicode[j..<j + sequence.count]) == sequence { length = sequence.count; break }
+                    }
+                }
+                pairs.append((Array(unicode[j..<j + length]), code))
+                surplus -= length - 1
+                j += length
+            }
+            guard aligned, j == unicode.count, surplus == 0 else { continue }
+            for (scalars, code) in pairs {
+                if scalars.count == 1 {
+                    let u = scalars[0]
+                    if result.byScalar[u] == nil || (u >= 0x20 && u <= 0x7E && result.byScalar[u] == [UInt8(u)]) { result.byScalar[u] = code }
+                } else if result.bySequence[scalars] == nil {
+                    result.bySequence[scalars] = code
+                }
+            }
         }
         return result
     }

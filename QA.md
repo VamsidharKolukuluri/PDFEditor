@@ -177,10 +177,14 @@ them against the originals by eye.
 | Page imported into a three-page target | 1,940 / 1,940 |
 | Page rotate and delete | 354 / 354 |
 | Object moves | 1,817 / 1,819 (2 refused: operator straddles two content streams) |
-| Lossless text edit of the first editable unit, Quartz-verified | 362 / 380 (14 fonts whose mapping can't be learned, 4 encodings the splicer can't write) |
+| Lossless text edit of the first editable unit, Quartz-verified | 372 / 380 (7 encodings the splicer can't write, 1 unmeasurable advance) |
 | Built app driven through a full scripted session (edit, arrange, duplicate, delete, undo, rotate, undo) | 36 / 36, no crash reports |
 
-The text-edit figure was 321 / 380 before two fixes the same day: a line
+The text-edit figure was 321 / 380 before three fixes the same day. Fourteen
+refusals were subset fonts whose every showing contained a ligature — one code
+drawing "fi" — so the code-to-character mapping was never learned; the learner
+now lines characters up with codes through known ligatures, and the splicer
+writes a ligature code when the font has one. The other two: a line
 ending in a space could not have its advance measured (PDFium's text page
 drops a whitespace-only scratch run), and the scratch object was created at
 the raw `Tf` size, which for the many producers that set 1pt and scale in the
