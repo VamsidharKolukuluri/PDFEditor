@@ -177,7 +177,7 @@ them against the originals by eye.
 | Page imported into a three-page target | 1,940 / 1,940 |
 | Page rotate and delete | 354 / 354 |
 | Object moves | 1,817 / 1,819 (2 refused: operator straddles two content streams) |
-| Lossless text edit of the first editable unit, Quartz-verified | 372 / 380 (7 encodings the splicer can't write, 1 unmeasurable advance) |
+| Lossless text edit of the first editable unit, Quartz-verified | 372 / 380 (7 Japanese fonts using the mixed-width Shift-JIS CMap `90msp-RKSJ-H`, 1 unmeasurable advance) |
 | Built app driven through a full scripted session (edit, arrange, duplicate, delete, undo, rotate, undo) | 36 / 36, no crash reports |
 
 The text-edit figure was 321 / 380 before three fixes the same day. Fourteen

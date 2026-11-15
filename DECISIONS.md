@@ -536,6 +536,17 @@ skips the showing. A ligature learned that way is written back as its one code
 when the new text contains the same letters — necessary, because such a font
 often has an "fi" glyph and no "f" of its own. Fourteen files became editable.
 
+## Mixed-width CMaps are left to the regenerating engine
+
+The splicer splits a showing's string into codes by a single width: one byte
+for simple fonts, two for Identity-H. The remaining refusals in the corpus are
+Japanese documents whose fonts use the predefined Shift-JIS CMap
+`90msp-RKSJ-H`, where a code is one byte or two depending on its lead byte.
+Supporting that means a code splitter in place of a width at every site that
+reads codes, and the payoff is small: a Japanese edit would rarely find its
+characters already drawn on the page, so most such edits would fall back to
+an embedded font anyway. Left as a known limit, with the reason recorded.
+
 ## Why text on a rotated page is still read-only
 
 Worth writing down, because the obvious relaxation looks right and isn't.
