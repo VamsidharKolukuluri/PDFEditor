@@ -203,14 +203,19 @@ extension RealShapedDocumentTests {
     /// Shapes replacement text the way the app does: a unit that already ran to
     /// several lines is rebroken to its own column width.
     static func runs(for unit: TextUnit, text: String) -> [ShapedRun]? {
-        guard let face = FallbackFontProvider.embeddable(covering: text,
-                                                         preferring: unit.dominantFontName) else { return nil }
-        guard unit.lines.count > 1 else {
-            return EmbeddedFontBuilder.shapedRun(for: face, text: text).map { [$0] }
+        // Mirrors the app: every style of the unit is carried onto the new
+        // text, and each gets a face that can draw its own characters.
+        let carried = ShapedStyleCarrier.carry(unit: unit, newText: text)
+        let nominal = carried.styles[carried.dominant].size
+        var faces: [EmbeddedFontBuilder.StyledFace] = []
+        for (i, style) in carried.styles.enumerated() {
+            let own = carried.text(ofStyle: i, in: text)
+            guard let face = FallbackFontProvider.embeddable(covering: own.isEmpty ? " " : own, preferring: style.fontName) else { return nil }
+            faces.append(.init(face: face, sizeScale: nominal > 0 ? style.size / nominal : 1))
         }
-        let fontSize = unit.lines.first?.fontSize ?? 12
-        let column = (unit.bounds.maxX - unit.bounds.minX) / max(fontSize, 1) * 1000
-        return EmbeddedFontBuilder.shapedParagraph(for: face, text: text, width: column)
+        let column = (unit.bounds.maxX - unit.bounds.minX) / max(nominal, 1) * 1000
+        return EmbeddedFontBuilder.shapedLines(faces: faces, text: text, faceOfScalar: carried.faceOfScalar,
+                                               width: unit.lines.count > 1 ? column : nil)
     }
 }
 
@@ -432,6 +437,16 @@ extension RealShapedDocumentTests {
             // the typesetter that made the document, which is worth knowing.
             #expect(abs(runs.count - unit.lines.count) <= 1,
                     Comment(rawValue: "\(document.name): \(unit.lines.count) lines became \(runs.count)"))
+            // A paragraph that opened in bold and continued in regular must
+            // come back with both faces, not flattened to one.
+            let fontsBefore = Set(unit.lines.flatMap { $0.runs.map(\.fontName) }.filter { !$0.isEmpty })
+            let after = try await modelPage(outcome.data).model
+            let rewritten = after.units.filter { $0.bounds.midY < unit.bounds.maxY + 2 && $0.bounds.midY > unit.bounds.minY - 2 }
+            let fontsAfter = Set(rewritten.flatMap { $0.lines.flatMap { $0.runs.map(\.fontName) } }.filter { !$0.isEmpty })
+            print("ROUNDTRIP \(document.name): fonts before \(fontsBefore.sorted()) after \(fontsAfter.sorted())")
+            if fontsBefore.count > 1 {
+                #expect(fontsAfter.count >= 2, Comment(rawValue: "\(document.name): \(fontsBefore.count) faces became \(fontsAfter.count)"))
+            }
             for (label, bytes) in [("before", data), ("after", outcome.data)] {
                 guard let image = try await PDFiumActor.run({ () -> SendableImage? in
                     let doc = try PDFiumDocument(data: bytes); defer { doc.close() }
@@ -640,5 +655,66 @@ extension RotatedPageTextTests {
         let model = try await modelPage(turned).model
         #expect(model.units.allSatisfy { !$0.editable }, "sideways text was offered for editing")
         #expect(model.units.compactMap(\.notEditableReason).allSatisfy { $0.contains("rotated page") })
+    }
+}
+
+/// A shaped line set in more than one face. The lead word is bold and the
+/// rest regular; after a rewrite the lead word must still be bold, and the
+/// regular text still regular, with both faces embedded.
+@Suite(.serialized)
+struct ShapedMultiFaceTests {
+
+    static let lead = "مهم"
+    static let rest = " هذا نص عربي عادي يتبع العنوان"
+
+    @Test
+    func aBoldLeadInSurvivesARewrite() async throws {
+        let data = ComplexScriptFixture.mixedPage([
+            [(Self.lead, "GeezaPro-Bold", 12), (Self.rest, "GeezaPro", 12)],
+        ])
+        let model = try await modelPage(data).model
+        guard let unit = model.units.first(where: { $0.text.contains("مهم") }) else { Issue.record("no unit"); return }
+        let fontsBefore = Set(unit.lines.flatMap { $0.runs.map(\.fontName) })
+        print("MULTIFACE before: fonts=\(fontsBefore.sorted())")
+
+        // New text: the same lead word, different body. Each scalar names its face.
+        let newRest = " نص جديد بعد العنوان الغامق"
+        let text = Self.lead + newRest
+        let faceOfScalar = Array(repeating: 1, count: Self.lead.unicodeScalars.count)
+            + Array(repeating: 0, count: newRest.unicodeScalars.count)
+        guard let regular = FallbackFontProvider.embeddable(forFontName: "GeezaPro"),
+              let bold = FallbackFontProvider.embeddable(forFontName: "GeezaPro-Bold") else { Issue.record("faces"); return }
+        guard let runs = EmbeddedFontBuilder.shapedLines(
+            faces: [.init(face: regular), .init(face: bold)], text: text, faceOfScalar: faceOfScalar, width: nil) else {
+            Issue.record("shaping declined"); return
+        }
+        #expect(runs.count == 1)
+        #expect(Set(runs[0].glyphs.map(\.face)) == [0, 1], "both faces should be used")
+
+        let bounds = PDFiumDocument.PageRect(minX: unit.bounds.minX, minY: unit.bounds.minY,
+                                             maxX: unit.bounds.maxX, maxY: unit.bounds.maxY)
+        let indices = unit.objectIndices
+        let outcome = try await PDFiumActor.run { () -> PDFiumDocument.UnitSpliceOutcome? in
+            let doc = try PDFiumDocument(data: data); defer { doc.close() }
+            return try doc.splicingUnit(originalData: data, pageIndex: 0, objectIndices: indices,
+                                        unitBounds: bounds, newText: text, alignment: .right, wrapsLines: false, shaping: runs)
+        }
+        let reason = await PDFiumDocument.lastSpliceDecline ?? "-"
+        guard let outcome else { Issue.record(Comment(rawValue: "declined: \(reason)")); return }
+        #expect(outcome.data.starts(with: data))
+
+        // What came out: the rewritten line should carry two fonts, bold on
+        // the lead word, and read back as what was written.
+        let after = try await modelPage(outcome.data).model
+        guard let rewritten = after.units.first(where: { $0.text.contains("مهم") }) else { Issue.record("rewritten unit missing"); return }
+        let fontsAfter = rewritten.lines.flatMap { $0.runs.map { ($0.fontName, $0.text) } }
+        print("MULTIFACE after: " + fontsAfter.map { "\($0.0):“\($0.1.prefix(10))”" }.joined(separator: " | "))
+        let names = Set(fontsAfter.map(\.0))
+        #expect(names.count == 2, Comment(rawValue: "expected two faces, got \(names.sorted())"))
+        #expect(names.contains { $0.contains("Bold") }, "the bold face is gone")
+        let boldText = fontsAfter.filter { $0.0.contains("Bold") }.map(\.1).joined()
+        #expect(boldText.contains("مهم"), Comment(rawValue: "bold covers “\(boldText)”, not the lead word"))
+        #expect(rewritten.text.replacingOccurrences(of: " ", with: "") == text.replacingOccurrences(of: " ", with: ""),
+                Comment(rawValue: "read back “\(rewritten.text)”"))
     }
 }

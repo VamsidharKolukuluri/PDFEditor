@@ -669,28 +669,39 @@ final class PDFDocumentSession {
         // engine can't do this, so a refusal here is reported rather than
         // retried — writing unshaped letters would be worse than not editing.
         if let script = unit.shapedScript ?? scriptOfNewText {
-            let fontName = unit.lines.first?.runs.first?.fontName
-            let face: EmbeddableFont?
-            if let family = style.family {
-                face = FallbackFontProvider.embeddable(family: family, matching: fontName ?? "")
-                    .flatMap { EmbeddedFontBuilder.shapedRun(for: $0, text: request.newText) != nil ? $0 : nil }
-                guard face != nil else {
-                    return .familyUnavailable(String(localized: "“\(family)” can’t draw \(script) text. Pick another family."))
+            // Which face each character of the new text belongs in. The old
+            // text's runs give every old character a style; characters the
+            // edit kept (a common prefix and suffix) keep theirs, and typed
+            // characters take the style of the character just before the
+            // change — the same rule the Latin planner uses. A paragraph that
+            // opens with a bold word therefore comes back with it bold.
+            let carried = ShapedStyleCarrier.carry(unit: unit, newText: request.newText)
+            let nominalSize = carried.styles[carried.dominant].size
+            var faces: [EmbeddedFontBuilder.StyledFace] = []
+            for (index, carriedStyle) in carried.styles.enumerated() {
+                let own = carried.text(ofStyle: index, in: request.newText)
+                let face: EmbeddableFont?
+                if let family = style.family {
+                    // The user picked a family: every style takes that family at
+                    // its own weight and slope.
+                    face = FallbackFontProvider.embeddable(family: family, matching: carriedStyle.fontName)
+                        .flatMap { EmbeddedFontBuilder.shapedRun(for: $0, text: own.isEmpty ? " " : own) != nil ? $0 : nil }
+                    guard face != nil else {
+                        return .familyUnavailable(String(localized: "“\(family)” can’t draw \(script) text. Pick another family."))
+                    }
+                } else {
+                    face = FallbackFontProvider.embeddable(covering: own.isEmpty ? " " : own, preferring: carriedStyle.fontName)
                 }
-            } else {
-                face = FallbackFontProvider.embeddable(covering: request.newText, preferring: fontName)
+                guard let face else { return .coverageUnavailable }
+                faces.append(.init(face: face, sizeScale: nominalSize > 0 ? carriedStyle.size / nominalSize : 1))
             }
             // A unit that already ran to several lines is rebroken to its own
             // column width; a single line is left to grow, as a Latin one is.
-            let fontSize = unit.lines.first?.fontSize ?? 12
-            let column = (unit.bounds.maxX - unit.bounds.minX) / max(fontSize, 1) * 1000
-            let shapedLines: [ShapedRun]?
-            if unit.lines.count > 1 {
-                shapedLines = face.flatMap { EmbeddedFontBuilder.shapedParagraph(for: $0, text: request.newText, width: column) }
-            } else {
-                shapedLines = face.flatMap { EmbeddedFontBuilder.shapedRun(for: $0, text: request.newText) }.map { [$0] }
-            }
-            guard face != nil, let runs = shapedLines, !runs.isEmpty else {
+            let column = (unit.bounds.maxX - unit.bounds.minX) / max(nominalSize, 1) * 1000
+            guard let runs = EmbeddedFontBuilder.shapedLines(faces: faces, text: request.newText,
+                                                             faceOfScalar: carried.faceOfScalar,
+                                                             width: unit.lines.count > 1 ? column : nil),
+                  !runs.isEmpty else {
                 return .coverageUnavailable
             }
             let bounds = PDFiumDocument.PageRect(minX: unit.bounds.minX, minY: unit.bounds.minY,
@@ -721,14 +732,10 @@ final class PDFDocumentSession {
                 .debug("spliced shaped unit (+\(spliced.data.count - data.count) bytes)")
             // A reshaped line can come out wider than the slot it sits in, so it
             // gets the same warning a Latin one would.
-            // One face is used for the whole run, so a paragraph that mixed
-            // faces — a bold lead-in, an italic phrase — comes back in one.
-            // Say so rather than let it pass unremarked.
-            let flattened = unit.hasMixedFonts
-                ? String(localized: "The text was set in more than one font; it is now all in one.")
-                : nil
-            let grown = await notice(lineDelta: spliced.lineDelta, writtenBounds: spliced.writtenBounds, request: request)
-            return .applied(spliced.data, notice: [flattened, grown].compactMap { $0 }.first)
+            // Each of the unit's faces is carried onto the new text, so a bold
+            // lead-in stays bold; the only thing left to warn about is growth.
+            return .applied(spliced.data,
+                            notice: await notice(lineDelta: spliced.lineDelta, writtenBounds: spliced.writtenBounds, request: request))
         }
 
         // Unit planner.

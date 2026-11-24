@@ -257,6 +257,8 @@ lines split across many text objects and fonts subset to the glyphs they used.
 | Every shaped paragraph on page 1 of the real licence, rewritten in turn | Arabic 12/17, Hebrew 13/15, Devanagari 9/10, Thai 10/10 |
 | A justified paragraph is still justified after rewriting | yes |
 | The replacement face and size match what most of the paragraph is set in | yes |
+| A paragraph that opens in bold and continues in regular keeps both faces after a rewrite | Arabic, Hebrew, Devanagari, Thai (real licence pages) |
+| Typing inside the bold word stays bold; typing in the body stays regular | yes (`ShapedStyleCarrierTests`) |
 | A paragraph rewritten with the text it already holds, where nothing should move | all four scripts |
 | A paragraph rebroken into lines, including Thai, which has no spaces | yes |
 | Clipping paths are not mistaken for rules between paragraphs | yes |
@@ -272,7 +274,7 @@ Worth knowing by hand:
   it should come back in the order it was typed, not the order it is drawn.
 - Add a sentence to an Arabic or Thai paragraph and check it rewraps, and that
   the warning appears if it now runs into what follows.
-- Edit a paragraph that opens with a bold heading: it should come back in the
-  regular weight, with a note that the text was set in more than one font.
+- Edit a paragraph that opens with a bold heading: the heading should still be
+  bold and the body still regular afterwards.
 - A line that is refused should say so and change nothing.
 - A reshaped line that outgrows its column should warn about the overlap.

@@ -480,14 +480,20 @@ these runs are two-byte glyph ids, so the space is added as an extra pen
 movement at each gap. A line that would need its spaces doubled is left short
 instead — better a short line than a line with holes in it.
 
-One face and one size are used for a whole shaped run, and both are taken from
-what most of the unit's characters are set in, not from whichever run comes
-first. These
-paragraphs open with a bold heading and continue in regular; taking the first
-run's style set the whole paragraph bold, which is plain to see on the page.
-The heading's weight is still lost, so the app says that the text was set in
-more than one font and is now in one. Per-run styling in shaped text is the
-honest fix and is not done.
+A shaped run can now be set in several faces at once. Every character of the
+new text is given a style by the same rule the Latin planner uses — characters
+the edit kept take the style they had, typed characters take the style of the
+character before the change — and CoreText lays the mixed run out as one line,
+so a face change inside a word still joins correctly. Each face becomes its own
+subset font, and the operator stream switches `Tf` where the face changes with
+the pen carried across. A paragraph that opens with a bold heading now comes
+back with the heading bold, verified on Apple's licence in all four scripts.
+
+One lesson from the first attempt: producers often draw spaces with a different
+font at a nominal size — a 1pt Helvetica between 9pt Arabic words — and taking
+that as a style of its own shaped every space at a ninth of its size and ran the
+words together. A whitespace-only run defines no style; its spaces take the
+style beside them.
 
 Three things a reader and a writer can legitimately disagree about, which
 verification therefore tolerates: where the spaces fall, since a PDF stores

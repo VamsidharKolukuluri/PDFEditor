@@ -459,7 +459,7 @@ extension PDFiumDocument {
                           targetByID: [Int: (index: Int, object: FPDF_PAGEOBJECT, showing: TextShowing, codeWidth: Int)],
                           existingFonts: [EmbeddedFontRecord]) throws -> UnitSpliceOutcome? {
         let removed = targetByID.values.sorted { $0.index < $1.index }
-        guard let first = removed.first, let package = lines.first?.package else { return decline() }
+        guard let first = removed.first, !lines.isEmpty else { return decline() }
         // Every operator being replaced has to sit on one baseline of its own.
         // A producer can put two lines' worth of text in a single showing
         // operator, and removing that would take away a line nobody asked to
@@ -515,25 +515,37 @@ extension PDFiumDocument {
             edits.append((op.range, text))
         }
 
-        // 2. The font: reuse one this editor already wrote if its subset has
-        //    every glyph, otherwise embed the subset the shaper asked for.
+        // 2. The fonts: one resource per face the lines use. Each is reused
+        //    from an earlier edit when that subset already has every glyph,
+        //    otherwise the subset the shaper asked for is embedded.
         var update = try IncrementalUpdate(file: file)
-        let needed = Set(package.widths.keys)
-        let resourceName: String
         var fontRecords: [EmbeddedFontRecord] = []
-        if let existing = existingFonts.first(where: {
-            $0.postScriptName == package.postScriptName && needed.isSubset(of: $0.glyphs) && fonts[$0.resourceName] != nil
-        }) {
-            resourceName = existing.resourceName
-            fontRecords.append(existing)
-        } else {
-            let ref = PDFFontWriter.addFont(package, to: &update, tag: PDFFontWriter.subsetTag(for: package.program))
-            let names = addResources(fonts: [ref], xobjects: [], extGStates: [], page: pdfPage, file: file, update: &update)
-            guard let name = names.fonts.first else { return declining("no room for the font resource") }
-            resourceName = name
-            fontRecords.append(EmbeddedFontRecord(postScriptName: package.postScriptName,
-                                                  resourceName: name, glyphs: needed))
+        let faces = lines.first?.faces ?? []
+        guard lines.allSatisfy({ $0.faces.count == faces.count }) else { return declining("lines disagree about their faces") }
+        var resourceNames: [String?] = Array(repeating: nil, count: faces.count)
+        var toAdd: [(index: Int, ref: ObjectRef)] = []
+        for (i, face) in faces.enumerated() {
+            let needed = Set(face.package.widths.keys)
+            if let existing = existingFonts.first(where: {
+                $0.postScriptName == face.package.postScriptName && needed.isSubset(of: $0.glyphs) && fonts[$0.resourceName] != nil
+            }) {
+                resourceNames[i] = existing.resourceName
+                fontRecords.append(existing)
+            } else {
+                toAdd.append((i, PDFFontWriter.addFont(face.package, to: &update, tag: PDFFontWriter.subsetTag(for: face.package.program))))
+            }
         }
+        if !toAdd.isEmpty {
+            let names = addResources(fonts: toAdd.map(\.ref), xobjects: [], extGStates: [], page: pdfPage, file: file, update: &update)
+            guard names.fonts.count == toAdd.count else { return declining("no room for the font resources") }
+            for (slot, name) in zip(toAdd, names.fonts) {
+                resourceNames[slot.index] = name
+                fontRecords.append(EmbeddedFontRecord(postScriptName: faces[slot.index].package.postScriptName,
+                                                      resourceName: name, glyphs: Set(faces[slot.index].package.widths.keys)))
+            }
+        }
+        let resourceNameList = resourceNames.compactMap { $0 }
+        guard resourceNameList.count == faces.count else { return declining("a face has no font resource") }
 
         // 3. Where to draw. Undoing the CTM puts the block in page space, so the
         //    unit's own bounds give the anchors directly.
@@ -599,7 +611,7 @@ extension PDFiumDocument {
             }
             let baseline = firstBaseline - pitch * Double(index)
             block += "1 0 0 1 \(Serializer.formatReal(anchor)) \(Serializer.formatReal(baseline)) Tm "
-            block += ShapedText.fragment(line, resourceName: resourceName, fontSize: size,
+            block += ShapedText.fragment(line, resourceNames: resourceNameList, fontSize: size,
                                          justifyTo: justifyTo).operators + " "
             drawn.append(PageRect(minX: anchor, minY: baseline, maxX: anchor + lineWidth, maxY: baseline + size))
         }

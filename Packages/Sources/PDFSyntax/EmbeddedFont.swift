@@ -69,15 +69,33 @@ public struct ShapedGlyph: Sendable, Equatable {
     /// Unicode scalars this glyph stands for, in logical order; empty when an
     /// earlier glyph already accounts for them.
     public var characters: [UInt32]
+    /// Which of the run's faces draws this glyph (an index into
+    /// `ShapedRun.faces`). A run set in one face has every glyph at 0.
+    public var face: Int
 
-    public init(glyph: UInt16, x: Double, advance: Double, characters: [UInt32]) {
-        self.glyph = glyph; self.x = x; self.advance = advance; self.characters = characters
+    public init(glyph: UInt16, x: Double, advance: Double, characters: [UInt32], face: Int = 0) {
+        self.glyph = glyph; self.x = x; self.advance = advance; self.characters = characters; self.face = face
     }
 }
 
-/// A shaped run together with the font subset that can draw it.
+/// A shaped run together with the font subsets that can draw it. Most runs are
+/// set in one face; a line that opens with a bold word and continues in regular
+/// has two, and each glyph says which one it belongs to.
 public struct ShapedRun: Sendable, Equatable {
-    public var package: EmbeddedFontPackage
+    /// The faces in use, in the order glyphs refer to them by index.
+    public var faces: [Face]
+    /// The first face, for the common single-face run.
+    public var package: EmbeddedFontPackage { faces[0].package }
+
+    public struct Face: Sendable, Equatable {
+        public var package: EmbeddedFontPackage
+        /// Point size relative to the run's nominal size: 1 for the main text,
+        /// smaller for a superscript, larger for a lead-in.
+        public var sizeScale: Double
+        public init(package: EmbeddedFontPackage, sizeScale: Double = 1) {
+            self.package = package; self.sizeScale = sizeScale
+        }
+    }
     /// Glyphs in visual order, left to right.
     public var glyphs: [ShapedGlyph]
     /// Total advance in 1/1000 em.
@@ -95,12 +113,26 @@ public struct ShapedRun: Sendable, Equatable {
     /// anything positioned after the run has to be placed from this number.
     public var penAdvance: Double {
         guard let last = glyphs.last else { return 0 }
-        return last.x + Double(package.widths[last.glyph] ?? 1000)
+        return last.x + advance(of: last)
+    }
+
+    /// A glyph's advance in 1/1000 of the run's nominal em: its face's width,
+    /// scaled by that face's size.
+    public func advance(of glyph: ShapedGlyph) -> Double {
+        let face = faces[min(max(glyph.face, 0), faces.count - 1)]
+        return Double(face.package.widths[glyph.glyph] ?? 1000) * face.sizeScale
     }
 
     public init(package: EmbeddedFontPackage, glyphs: [ShapedGlyph], width: Double,
                 reordered: Bool, rightToLeft: Bool, text: String) {
-        self.package = package; self.glyphs = glyphs; self.width = width
+        self.faces = [Face(package: package)]; self.glyphs = glyphs; self.width = width
+        self.reordered = reordered; self.rightToLeft = rightToLeft; self.text = text
+    }
+
+    public init(faces: [Face], glyphs: [ShapedGlyph], width: Double,
+                reordered: Bool, rightToLeft: Bool, text: String) {
+        precondition(!faces.isEmpty, "a shaped run needs at least one face")
+        self.faces = faces; self.glyphs = glyphs; self.width = width
         self.reordered = reordered; self.rightToLeft = rightToLeft; self.text = text
     }
 }

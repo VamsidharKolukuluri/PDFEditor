@@ -119,8 +119,6 @@ captures it, with no document content in it.
   Why is written up in [DECISIONS.md](DECISIONS.md): the two cases a rotation
   produces are opposites, and the one that reads normally is the one the
   splicer cannot yet write.
-- A paragraph in a shaped script that mixes fonts (a bold lead-in, say) comes
-  back in one font, with a notice.
 - Rotated text, invisible OCR text and Type 3 fonts are shown but not editable.
 - A restyle applies to a whole text block, not to a selection within it.
 - Reflowed paragraphs reproduce the original's line breaks closely, not always

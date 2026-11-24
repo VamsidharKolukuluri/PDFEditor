@@ -99,6 +99,81 @@ public enum EmbeddedFontBuilder {
         }
     }
 
+    /// A face to set part of a run in, and its size relative to the run's.
+    public struct StyledFace: Sendable {
+        public var face: EmbeddableFont
+        public var sizeScale: Double
+        public init(face: EmbeddableFont, sizeScale: Double = 1) { self.face = face; self.sizeScale = sizeScale }
+    }
+
+    /// Shapes text in which each unicode scalar names one of `faces`, and
+    /// builds one font subset per face. With `width` the text is broken into
+    /// lines at that many 1/1000 em of the nominal size; without it, it is one
+    /// line however long. Every returned line carries the same `faces` list,
+    /// in the same order, so the splicer can register each font once.
+    ///
+    /// Returns nil when a face can't draw its part of the text — CoreText
+    /// would substitute another font, whose glyph ids mean nothing in this one.
+    public static func shapedLines(faces: [StyledFace], text: String, faceOfScalar: [Int],
+                                   width: Double?) -> [ShapedRun]? {
+        guard !faces.isEmpty, faceOfScalar.count == text.unicodeScalars.count else { return nil }
+        return CoreTextLock.withLock {
+            // At size 1000, CoreText's offsets are already 1/1000 em of the
+            // nominal size; a face's own size scales its font accordingly.
+            let fonts = faces.map { TextShaper.FaceFont(font: CTFontCreateWithName($0.face.postScriptName as CFString, 1000 * $0.sizeScale, nil),
+                                                       postScriptName: $0.face.postScriptName) }
+            let lines: [(shaping: TextShaper.Shaping, text: String)]
+            if let width {
+                guard let broken = TextShaper.shapeParagraph(text, faceOfScalar: faceOfScalar, faces: fonts, width: width) else { return nil }
+                lines = broken
+            } else {
+                guard let one = TextShaper.shape(text, faceOfScalar: faceOfScalar, faces: fonts) else { return nil }
+                lines = [(one, text)]
+            }
+            guard lines.allSatisfy({ $0.shaping.complete && !$0.shaping.glyphs.contains { g in g.glyph == 0 } }),
+                  !lines.isEmpty else { return nil }
+
+            // One subset per face, covering what that face draws across every
+            // line, with its ToUnicode built from the glyphs' own characters.
+            var usedByFace = Array(repeating: [UInt16](), count: faces.count)
+            var unicodeByFace = Array(repeating: [UInt16: [UInt32]](), count: faces.count)
+            for line in lines {
+                for glyph in line.shaping.glyphs {
+                    let f = min(max(glyph.face, 0), faces.count - 1)
+                    usedByFace[f].append(glyph.glyph)
+                    if !glyph.characters.isEmpty && unicodeByFace[f][glyph.glyph] == nil { unicodeByFace[f][glyph.glyph] = glyph.characters }
+                }
+            }
+            var packages: [EmbeddedFontPackage] = []
+            for (i, styled) in faces.enumerated() {
+                // Widths and the subset are built at the face's own 1000 em.
+                let font = CTFontCreateWithName(styled.face.postScriptName as CFString, 1000, nil)
+                var used = usedByFace[i]
+                var unicode = unicodeByFace[i]
+                if used.isEmpty {
+                    // A face no glyph ended up in still needs a valid package;
+                    // give it the space so the font dictionary is well formed.
+                    if let space = glyphs(for: " ", font: font)?.first { used = [space]; unicode[space] = [0x20] }
+                }
+                // Printable ASCII in the main face only, so later edits reuse it.
+                if i == 0 {
+                    for scalar in commonText.unicodeScalars {
+                        guard unicode.values.allSatisfy({ !$0.contains(scalar.value) }) else { continue }
+                        guard let extra = glyphs(for: String(Character(scalar)), font: font), let gid = extra.first else { continue }
+                        if unicode[gid] == nil { unicode[gid] = [scalar.value]; used.append(gid) }
+                    }
+                }
+                guard let package = assemble(face: styled.face, font: font, glyphs: used, unicode: unicode) else { return nil }
+                packages.append(package)
+            }
+            let runFaces = zip(packages, faces).map { ShapedRun.Face(package: $0, sizeScale: $1.sizeScale) }
+            return lines.map { line in
+                ShapedRun(faces: runFaces, glyphs: line.shaping.glyphs, width: line.shaping.width,
+                          reordered: line.shaping.reordered, rightToLeft: line.shaping.rightToLeft, text: line.text)
+            }
+        }
+    }
+
     /// Builds the package. `text` is everything the font must draw.
     public static func package(for face: EmbeddableFont, text: String) -> EmbeddedFontPackage? {
         return CoreTextLock.withLock {
