@@ -1,5 +1,6 @@
 # Build products and per-user state
 Packages/.build/
+.build/
 DerivedData/
 build/
 *.xcuserstate
