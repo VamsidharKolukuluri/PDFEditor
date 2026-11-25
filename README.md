@@ -139,7 +139,7 @@ Packages/                   Local Swift package "PDFEditorKit"
                             and the splicers that write each kind of edit
   Sources/EditorCore/       Page model: lines, paragraphs, tables, shapes, images
   Sources/FontMatch/        Font matching, CoreText shaping, TrueType/CFF subsetting
-  Tests/                    99 tests across the four targets
+  Tests/                    162 tests across the four targets
 Vendor/PDFium.xcframework   Prebuilt universal PDFium (BSD-3-Clause), committed
 Scripts/                    fetch-pdfium.sh, test-packages.sh, app-smoke.sh,
                             verify-release.sh, make-sample-pdf.swift
@@ -153,7 +153,7 @@ what has been tested and how is in [QA.md](QA.md); App Store readiness is in
 ## Testing
 
 ```sh
-Scripts/test-packages.sh          # the 99 package tests (Swift Testing)
+Scripts/test-packages.sh          # the 162 package tests (Swift Testing)
 Scripts/app-smoke.sh ~/pdfs 20    # drive the built app over real PDFs
 PDFEDITOR_CORPUS=~/pdfs Scripts/test-packages.sh   # parse and edit every PDF in a folder
 ```
@@ -161,7 +161,8 @@ PDFEDITOR_CORPUS=~/pdfs Scripts/test-packages.sh   # parse and edit every PDF in
 The suites cover lossless splicing of every edit kind, Quartz cross-checks,
 fuzzed and malformed files, 50-edit endurance runs, a 300-page performance
 budget, edits applied while pages render, shaped-script editing against Apple's
-own licence documents in four scripts, and a 220-document real-world corpus.
+own licence documents in four scripts, and an opt-in real-world corpus mode
+(QA.md: all 1,940 PDFs on a Mac parsed; 372/380 lossless text edits verified).
 The UI test target needs macOS automation permission for Xcode the first time.
 
 ## Licensing
